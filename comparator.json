@@ -1,0 +1,19 @@
+{
+  "challenge_module": "Challenge",
+  "solution_module": "Solution",
+  "theorem_names": [
+    "LonelyRunner.lrc_five",
+    "LonelyRunner.lrc_six",
+    "LonelyRunner.lrc_seven",
+    "LonelyRunner.lrc_eight",
+    "LonelyRunner.lrc_nine",
+    "LonelyRunner.hypH_ten",
+    "LonelyRunnerConjecture.lonely_runner_conjecture.variants.up_to_five_runners",
+    "LonelyRunnerConjecture.lonely_runner_conjecture.variants.up_to_ten_runners"
+  ],
+  "permitted_axioms": [
+    "propext",
+    "Classical.choice",
+    "Quot.sound"
+  ]
+}

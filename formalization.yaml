@@ -1,0 +1,232 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/mathlib-initiative/formalization.yaml/main/schema/formalization.schema.json
+version: "v0.4"
+
+project:
+  name: "Lonely runner conjecture: unconditional pure-kernel proofs up to ten runners"
+  description: >
+    Self-contained Lean 4 (v4.36.0) + Mathlib formalization proving the lonely runner conjecture
+    unconditionally up to ten runners (at most nine nonzero speeds) in two equivalent formulations,
+    using only the three standard Lean axioms (propext, Classical.choice, Quot.sound), zero sorry,
+    zero native_decide, and zero external certificate files:
+    (1) the finite-set positive-integer formulation LonelyRunner.LRC m (lrc_five, lrc_six,
+    lrc_seven, lrc_eight, lrc_nine, and hypH_ten : forall m < 10, LRC m), certifying that for every
+    natural number m < 10 and every finite set s : Finset Nat of cardinality m consisting of
+    positive integers (forall a in s, 0 < a), there exists a real time t such that
+    1 / (m + 1) <= |t * a - round (t * a)| for every a in s; and
+    (2) the signed-velocity AddCircle (1 : R) gap-of-loneliness formulation
+    LonelyRunnerConjecture.deltaGap n >= 1 / (n + 1) (up_to_five_runners for 1 <= n <= 4 and
+    up_to_ten_runners for 1 <= n <= 9), reproduced verbatim from
+    FormalConjectures/Wikipedia/LonelyRunnerConjecture.lean in google-deepmind/formal-conjectures,
+    over all injective tuples v : Fin n -> Z of nonzero integer velocities.
+    Cases m = 5, 6, 7 are proved via Dirichlet-mediant coordinate bounds and static kernel-replayed
+    branch-and-bound / dyadic-lifting certificates (decide +kernel). Cases m = 8, 9 (nine and ten
+    runners) are proved via unconditional Korkine-Zolotarev projected-lattice rational collision
+    covolume bounds (LRC89/KZBasis.lean), composite-N block-shift cylinder-mask tight-orbit
+    refutations for N = 9 and N = 10 (LRC89/Tight89.lean), and 1,124 Init-only segmented 8-bit
+    lane-packed Farkas and inline dyadic kernel shards (LRC89/LaneFarkasVM.lean,
+    LRC89/LaneFarkasBridge.lean, LRC89/LRC8/, and LRC89/LRC9/). The general open lonely runner
+    conjecture for arbitrary runner counts and computer-assisted bounds beyond ten runners are not
+    claimed in this package.
+  authors:
+    - name: "David H. Silver"
+      orcid: "0000-0002-3071-304X"
+  responsible_maintainers:
+    - "David H. Silver"
+  license: "Apache-2.0"
+
+sources:
+  - title: "The lonely runner conjecture for 19 runners and unconditional Lean 4 companion theorems"
+    authors: ["David H. Silver"]
+    id: "https://doi.org/10.5281/zenodo.24822931"
+    type: "preprint"
+    relationship: "formalizes"
+    author_endorsement: "participated"
+    note: >
+      Companion archive (https://github.com/silverdavi/lonely-runner/releases/tag/k18-v1.0.0). Only
+      the unconditional pure-kernel proofs up to ten runners (m <= 9) are formalized and claimed in
+      this package; computer-assisted cases for larger runner counts are outside its scope.
+  - title: "Subproblems, machinery, barriers, and new bounds across the lonely runner conjecture"
+    authors: ["David H. Silver"]
+    id: "https://doi.org/10.5281/zenodo.25305946"
+    type: "preprint"
+    relationship: "formalizes"
+    author_endorsement: "participated"
+    note: >
+      Describes the LRC89 pure-kernel architecture (Korkine-Zolotarev rational covolumes, composite
+      tight-orbit refutations, and segmented 8-bit lane-packed Farkas kernel verification for m = 8
+      and m = 9).
+  - title: "Nine and ten lonely runners"
+    authors: ["Tanupat Trakulthongchai"]
+    id: "https://doi.org/10.37236/14972"
+    type: "article"
+    location: "Electron. J. Combin. 33 (2) (2026), P2.46; arXiv:2511.22427"
+    relationship: "adapts"
+    author_endorsement: "not-contacted"
+    note: >
+      Original proof of the nine- and ten-runner cases (m = 8, 9) via minimal modular covers and
+      2-adic lifting; LRC89 adapts the prime-gate sieve and dyadic-lifting approach into an
+      unconditional pure-kernel Lean 4 bytecode verifier with composite-N cylinder-mask tight-orbit
+      closure and Korkine-Zolotarev rational covolume bounds.
+  - title: "The lonely runner conjecture holds for eight runners"
+    authors: ["Matthieu Rosenfeld"]
+    id: "https://doi.org/10.1090/mcom/4243"
+    type: "article"
+    location: "Math. Comp., S0025-5718-2026-04243-7 (2026); arXiv:2509.14111"
+    relationship: "independently-proves"
+    author_endorsement: "not-contacted"
+    note: >
+      Original proof of the eight-runner case (m = 7); LonelyRunner/LRC7.lean proves LRC 7 via a
+      Dirichlet-mediant coordinate bound (v_i <= 28^6) and a 31-prime static dyadic-lifting kernel
+      sieve.
+  - title: "The lonely runner conjecture holds for nine runners"
+    authors: ["Matthieu Rosenfeld"]
+    id: "https://arxiv.org/abs/2512.01912"
+    type: "preprint"
+    relationship: "independently-proves"
+    author_endorsement: "not-contacted"
+    note: "Independent proof of the nine-runner case (m = 8)."
+  - title: "Fourteen and fifteen lonely runners"
+    authors: ["Jaan Allikvere"]
+    id: "https://arxiv.org/abs/2609.02604"
+    type: "preprint"
+    location: "Section 3"
+    relationship: "adapts"
+    author_endorsement: "not-contacted"
+    note: >
+      Calculus-free rational level-set collision covolume framework adapted in LRC89/KZBasis.lean
+      to discharge HypFlagCovolume unconditionally for 4 <= n <= 16.
+  - title: "The lonely runner with seven runners"
+    authors: ["Javier Barajas", "Oriol Serra"]
+    id: "https://doi.org/10.37236/772"
+    type: "article"
+    location: "Electron. J. Combin. 15 (1) (2008), R48; arXiv:0710.4495"
+    relationship: "independently-proves"
+    author_endorsement: "n/a"
+    note: "Original proof of the seven-runner case (m = 6); proved in LonelyRunner/LRC6.lean via static kernel sieve."
+  - title: "Six lonely runners"
+    authors: ["Tom Bohman", "Ron Holzman", "Dan Kleitman"]
+    id: "https://doi.org/10.37236/1602"
+    type: "article"
+    location: "Electron. J. Combin. 8 (2) (2001), R3"
+    relationship: "independently-proves"
+    author_endorsement: "n/a"
+    note: "Original proof of the six-runner case (m = 5); proved in LonelyRunner/LRC5.lean via static kernel sieve."
+  - title: "Flows, view obstructions, and the lonely runner"
+    authors: ["Wojciech Bienia", "Luis Goddyn", "Pavol Gvozdjak", "Andras Sebo", "Michael Tarsi"]
+    id: "https://doi.org/10.1006/jctb.1997.1770"
+    type: "article"
+    location: "J. Combin. Theory Ser. B 72 (1998), 1-9"
+    relationship: "independently-proves"
+    author_endorsement: "n/a"
+    note: "Original proof of the five-runner case (m = 4), together with Betke and Wills (1972) and Cusick (1973) for m <= 3."
+
+related_formalizations:
+  - id: "https://github.com/google-deepmind/formal-conjectures/blob/main/FormalConjectures/Wikipedia/LonelyRunnerConjecture.lean"
+    relationship: "builds-on"
+    note: >
+      Reproduces LonelyRunnerConjecture.deltaTuple, LonelyRunnerConjecture.deltaGap, and
+      LonelyRunnerConjecture.lonely_runner_conjecture.variants.up_to_five_runners verbatim under
+      Apache-2.0 attribution, and extends the same deltaGap formulation to 1 <= n <= 9 in
+      LonelyRunnerConjecture.lonely_runner_conjecture.variants.up_to_ten_runners.
+  - id: "https://palomar-registry.org/entry.html?id=PALOMAR-2026-12-08-000046"
+    relationship: "builds-on"
+    note: >
+      Reuses the same author's base LonelyRunner modules for m <= 4 from PALOMAR-2026-12-08-000046
+      and extends unconditional pure-kernel proofs to m = 5, 6, 7, 8, and 9 (six through ten total
+      runners), together with the signed-velocity AddCircle (1 : R) deltaGap bridge.
+  - id: "https://github.com/silverdavi/lonely-runner"
+    relationship: "adapts"
+    note: >
+      Standalone Comparator packaging of the author's own LonelyRunner modules (for m <= 7, with
+      multi-line static certificate lists wrapped below 7,900 lines per file) and LRC89 modules
+      (for m = 8, 9), including all 1,124 generated Init-only segment modules
+      LRC89/LRC8/Segs/P*.lean and LRC89/LRC9/Segs/P*.lean omitted for repository size from
+      lean_sota/LRC89_core in silverdavi/lonely-runner (doi:10.5281/zenodo.25305946).
+  - id: "https://github.com/ElVec1o/lonely-runner-eight-and-nine-runners"
+    relationship: "independent"
+    note: >
+      Vico Bonfioli's independent Lean 4 formalization of the eight- and nine-runner cases (m = 7,
+      8; doi:10.5281/zenodo.24359604). Zero code is shared; this package provides an independent
+      pure-kernel chain through m = 8 and extends pure-kernel verification to ten runners (m = 9).
+
+classification:
+  arxiv:
+    - "math.NT"
+    - "math.CO"
+  msc2020:
+    - "11J13"
+    - "11B75"
+    - "05D10"
+
+status:
+  scope: >
+    Challenge.lean (106 lines, importing Mathlib only) declares 8 unconditional target theorems
+    with deliberate `by sorry` placeholders as required by Comparator. Solution.lean and all 1,234
+    supporting proof modules in LonelyRunner/ and LRC89/ start with `module`, have at most 7,875
+    lines per file, and compile with zero sorry, zero native_decide, zero external file reads, and
+    only `[propext, Classical.choice, Quot.sound]`.
+  sorry_count: 0
+  sorry_in_definitions: 0
+  axioms:
+    - "propext"
+    - "Classical.choice"
+    - "Quot.sound"
+  main_results:
+    - declaration: "LonelyRunner.lrc_five"
+      file: "LonelyRunner/LRC5.lean"
+      sorry_count: 0
+      axioms: ["propext", "Classical.choice", "Quot.sound"]
+      comparator_config: "comparator.json"
+    - declaration: "LonelyRunner.lrc_six"
+      file: "LonelyRunner/LRC6.lean"
+      sorry_count: 0
+      axioms: ["propext", "Classical.choice", "Quot.sound"]
+      comparator_config: "comparator.json"
+    - declaration: "LonelyRunner.lrc_seven"
+      file: "LonelyRunner/LRC7.lean"
+      sorry_count: 0
+      axioms: ["propext", "Classical.choice", "Quot.sound"]
+      comparator_config: "comparator.json"
+    - declaration: "LonelyRunner.lrc_eight"
+      file: "LRC89/LRC8.lean"
+      sorry_count: 0
+      axioms: ["propext", "Classical.choice", "Quot.sound"]
+      comparator_config: "comparator.json"
+    - declaration: "LonelyRunner.lrc_nine"
+      file: "LRC89/LRC9.lean"
+      sorry_count: 0
+      axioms: ["propext", "Classical.choice", "Quot.sound"]
+      comparator_config: "comparator.json"
+    - declaration: "LonelyRunner.hypH_ten"
+      file: "LRC89/LRC9.lean"
+      sorry_count: 0
+      axioms: ["propext", "Classical.choice", "Quot.sound"]
+      comparator_config: "comparator.json"
+    - declaration: "LonelyRunnerConjecture.lonely_runner_conjecture.variants.up_to_five_runners"
+      file: "LRC89/FormalConjecturesBridge.lean"
+      sorry_count: 0
+      axioms: ["propext", "Classical.choice", "Quot.sound"]
+      comparator_config: "comparator.json"
+    - declaration: "LonelyRunnerConjecture.lonely_runner_conjecture.variants.up_to_ten_runners"
+      file: "LRC89/FormalConjecturesBridge.lean"
+      sorry_count: 0
+      axioms: ["propext", "Classical.choice", "Quot.sound"]
+      comparator_config: "comparator.json"
+
+automation:
+  methods:
+    - method: "agent"
+      framework: "Human-directed multi-agent CLI orchestration"
+      tool_setup: "Lean 4.36.0 + Mathlib (fc4f59e5), lake comparator, and Palomar preflight workflow"
+  notes: >
+    Proofs, C++ certificate shard generators, and Lean 4 formalizations were developed in a
+    human-directed, agent-assisted workflow and checked mechanically for exact Challenge/Solution
+    statement parity, zero sorry, zero native_decide, and standard-axiom purity.
+
+review:
+  status: "unreviewed"
+  notes: >
+    No independent human peer review has been completed yet. The author directed the formalization
+    and audited the metadata and scope descriptions, while compilation, statement parity against
+    Challenge.lean, and standard-axiom checks across all 8 exported declarations are verified
+    mechanically by lake build, lake comparator, and the Palomar preflight workflow.
