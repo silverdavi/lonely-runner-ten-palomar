@@ -293,12 +293,13 @@ def pushCandDFrames (baseW : List Nat) (sel active : Nat) : Nat → Nat → List
     if rem == 0 then
       some (0, dRest)
     else if e < 13 then
-      match pushRemChildren (e + 1) N w 32 rem dRest with
+      match pushRemChildren (e + 1) N w 128 rem dRest with
       | none => none
       | some dStack' => some (0, dStack')
     else none
 
 def runStream
+    (allowTight : Bool)
     (K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K : Nat)
     (patO : List Nat) (outStack : List Frame)
     (fuel : Nat) (buf rem : Nat) (chunks : List Nat) (gAcc wAcc dCov : Nat)
@@ -312,7 +313,7 @@ def runStream
         match chunks with
         | [] => false
         | c :: cs =>
-          runStream K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+          runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
             fuel' c 8 cs gAcc wAcc dCov dStack stack
       else
         let rec64 := buf &&& 0xFFFFFFFFFFFFFFFF
@@ -322,7 +323,7 @@ def runStream
           match stepDyadicRecord K q full2K patO e w dRest rec64 dCov with
           | none => false
           | some (dCov', dStack') =>
-            runStream K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+            runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
               fuel' buf' rem' chunks gAcc wAcc dCov' dStack' stack
         else false
     | [] =>
@@ -335,7 +336,7 @@ def runStream
             stackEq (⟨slots, active, uncov, sel, rootExcl, onSpine⟩ :: restStack) outStack &&
               buf == 0 && gAcc == 0 && wAcc == 0 && dCov == 0
           | c :: cs =>
-            runStream K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+            runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
               fuel' c 8 cs gAcc wAcc 0 [] stack
         else
           let rec64 := buf &&& 0xFFFFFFFFFFFFFFFF
@@ -344,10 +345,10 @@ def runStream
           let op := rec64 &&& 7
           if op == 0 then
             let u := (rec64 >>> 3) &&& 1023
-            if gAcc == 0 && wAcc == 0 && slots == 0 && uncov == 0 && 1 ≤ u && u ≤ nt then
+            if allowTight && gAcc == 0 && wAcc == 0 && slots == 0 && uncov == 0 && 1 ≤ u && u ≤ nt then
               if (bitsToClasses sel nt 1).length == K &&
                  mapMaskByUnit q K u sel == (1 <<< K) - 1 then
-                runStream K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+                runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
                   fuel' buf' rem' chunks 0 0 0 [] restStack
               else false
             else false
@@ -355,7 +356,7 @@ def runStream
             let t := rec64 >>> 3
             if gAcc == 0 && wAcc == 0 && 1 ≤ t && t ≤ nt && (((uncov >>> (t - 1)) &&& 1) == 1) then
               if slots == 0 || ((getSp spT nt rowMask t &&& active) == 0) then
-                runStream K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+                runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
                   fuel' buf' rem' chunks 0 0 0 [] restStack
               else false
             else false
@@ -371,7 +372,7 @@ def runStream
               | (false, _, _) => false
               | (true, g4, w4) =>
                 letNat g4 fun vg4 => letNat w4 fun vw4 =>
-                runStream K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+                runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
                   fuel' buf' rem' chunks vg4 vw4 0 [] stack
           else if op == 2 then
             let tau := (rec64 >>> 3) &&& 127
@@ -384,7 +385,7 @@ def runStream
               if 1 ≤ wTot && wTot ≤ 63 && tau ≤ 64 then
                 let ex := lagrangianExcess gTot active maskEven tau
                 if slots * tau + ex < wTot then
-                  runStream K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+                  runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
                     fuel' buf' rem' chunks 0 0 0 [] restStack
                 else false
               else false
@@ -402,7 +403,7 @@ def runStream
                 if (slots - 1) * tau1 + ex1 + req ≤ wTot then
                   let dReq := (gTot &&& (127 * active)) + (128 - req) * active
                   letNat ((dReq >>> 7) &&& active) fun act' =>
-                  runStream K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+                  runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
                     fuel' buf' rem' chunks 0 0 0 []
                     (⟨slots, act', uncov, sel, rootExcl, onSpine⟩ :: restStack)
                 else false
@@ -430,7 +431,7 @@ def runStream
                 letNat selInc fun vSelInc =>
                 letNat actExc fun vActExc =>
                 letNat rExclExc fun vRExclExc =>
-                runStream K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+                runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
                   fuel' buf' rem' chunks 0 0 0 []
                   (⟨sInc, vActInc, vUncInc, vSelInc, rootExcl, false⟩ ::
                    ⟨slots, vActExc, uncov, sel, vRExclExc, onSpine⟩ :: restStack)
@@ -443,7 +444,7 @@ def runStream
                 match stepDyadicRecord K q full2K patO 0 w [] rec64 0 with
                 | none => false
                 | some (dCov', dStack') =>
-                  runStream K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+                  runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
                     fuel' buf' rem' chunks 0 0 dCov' dStack' restStack
               else false
             else false
@@ -452,7 +453,7 @@ def runStream
               letList (bitsToClasses sel nt 1) fun baseW =>
               if baseW.length == K - 1 then
                 let dStack' := pushCandDFrames baseW sel active nt 1 []
-                runStream K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+                runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
                   fuel' buf' rem' chunks 0 0 0 dStack' restStack
               else false
             else false
@@ -485,36 +486,39 @@ def verifyPrimeGate
        initUncov initAct patO then
     let root : Frame := ⟨K - 1, initAct, initUncov, 1, 0, true⟩
     letList patO fun vPatO =>
-    runStream K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K vPatO []
+    runStream true K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K vPatO []
       (nRecords + chunks.length + 16) 0 0 chunks 0 0 0 [] [root]
   else false
 
 def verifySegment
+    (allowTight : Bool)
     (K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K : Nat)
     (patO : List Nat) (inStack outStack : List Frame)
     (nRecords : Nat) (chunks : List Nat) : Bool :=
   if checkStackWF nt covT fullTime fullSpread inStack then
     letList patO fun vPatO =>
-    runStream K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K vPatO outStack
+    runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K vPatO outStack
       (nRecords + chunks.length + 16) 0 0 chunks 0 0 0 [] inStack
   else false
 
 inductive ChainSegments
+    (allowTight : Bool)
     (K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K : Nat)
     (patO : List Nat) : List Frame → Prop where
-  | done : ChainSegments K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO []
+  | done : ChainSegments allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO []
   | step {inStack outStack : List Frame} {nRecs : Nat} {chunks : List Nat} :
-      verifySegment K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K
+      verifySegment allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K
         patO inStack outStack nRecs chunks = true →
-      ChainSegments K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack →
-      ChainSegments K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO inStack
+      ChainSegments allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack →
+      ChainSegments allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO inStack
 
 def SegmentedPrimeGate
+    (allowTight : Bool)
     (K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K initUncov initAct : Nat)
     (patO : List Nat) : Prop :=
   verifyGateHeader K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K
     initUncov initAct patO = true ∧
-  ChainSegments K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO
+  ChainSegments allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO
     [⟨K - 1, initAct, initUncov, 1, 0, true⟩]
 
 end LaneFarkasVM

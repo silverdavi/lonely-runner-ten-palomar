@@ -1414,14 +1414,14 @@ theorem stepDyadicRecord_sound {K q full2K : ℕ} (hq : 0 < q) (hqodd : q % 2 = 
       simp only [Bool.false_eq_true, ↓reduceIte] at hstep
       by_cases he13 : e < 13
       · simp only [he13, ↓reduceIte] at hstep
-        cases hpush : pushRemChildren (e + 1) N w 32 rem dRest with
+        cases hpush : pushRemChildren (e + 1) N w 128 rem dRest with
         | none => rw [hpush] at hstep; simp at hstep
         | some dOut =>
           rw [hpush] at hstep
           injection hstep with hpair
           rcases Prod.mk.inj hpair with ⟨rfl, rfl⟩
           rw [dStackRealized_zero_iff]
-          obtain ⟨_, hmem_child⟩ := pushRemChildren_spec (e + 1) N w 32 rem dRest dOut hpush
+          obtain ⟨_, hmem_child⟩ := pushRemChildren_spec (e + 1) N w 128 rem dRest dOut hpush
           refine ⟨⟨e + 1, LaneFarkasVM.childOf N δ₀ w 0⟩, hmem_child δ₀ hrem_bit, ?_⟩
           have hclen := vm_childOf_length N δ₀ w 0
           have h2N_eq : 2 ^ (e + 1) * q = 2 * N := by rw [hN_eq, pow_succ']; ring
@@ -1459,14 +1459,14 @@ theorem stepDyadicRecord_sound {K q full2K : ℕ} (hq : 0 < q) (hqodd : q % 2 = 
         simp only [Bool.false_eq_true, ↓reduceIte] at hstep
         by_cases he13 : e < 13
         · simp only [he13, ↓reduceIte] at hstep
-          cases hpush : pushRemChildren (e + 1) N w 32 rem dRest with
+          cases hpush : pushRemChildren (e + 1) N w 128 rem dRest with
           | none => rw [hpush] at hstep; simp at hstep
           | some dOut =>
             rw [hpush] at hstep
             injection hstep with hpair
             rcases Prod.mk.inj hpair with ⟨rfl, rfl⟩
             rw [dStackRealized_zero_iff]
-            obtain ⟨hsub, _⟩ := pushRemChildren_spec (e + 1) N w 32 rem dRest dOut hpush
+            obtain ⟨hsub, _⟩ := pushRemChildren_spec (e + 1) N w 128 rem dRest dOut hpush
             exact ⟨df', hsub df' hdf'_mem, hdf'_real⟩
         · simp [he13] at hstep
 
@@ -1981,6 +1981,7 @@ private theorem stackEq_eq : ∀ {s1 s2 : List Frame}, stackEq s1 s2 = true → 
 
 /-- Single-induction soundness of `runStream`. -/
 theorem runStream_sound
+    {allowTight : Bool}
     {K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K : ℕ}
     {patO : List ℕ} {outStack : List Frame}
     (H : HypH K) (hK : 3 ≤ K) (hq : q.Prime) (hqK : K + 1 < q)
@@ -2000,14 +2001,14 @@ theorem runStream_sound
     (hfull2K : full2K = (1 <<< (1 <<< K)) - 1)
     (hpatO : patO = mkPatO K)
     {v : Fin K → ℕ} (hv : IsCounterexample v) (hprim : IsPrimitive v)
-    (htight : IsTightLift K q (fun i => (v i : ℤ)) → False)
+    (htight : allowTight = true → IsTightLift K q (fun i => (v i : ℤ)) → False)
     (hout : ¬ ∃ F' ∈ outStack, FrameRealized K q nt v F') :
     ∀ (fuel buf rem : ℕ) (chunks : List ℕ) (gAcc wAcc dCov : ℕ)
       (dStack : List DFrame) (stack : List Frame),
       (∀ F ∈ stack, FrameWF K q nt F) →
       (dStack ≠ [] → gAcc = 0 ∧ wAcc = 0) →
       (dStack = [] → ∀ F rest, stack = F :: rest → AccValid K q nt v F gAcc wAcc) →
-      runStream K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+      runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
         fuel buf rem chunks gAcc wAcc dCov dStack stack = true →
       ¬ (DStackRealized K q dCov dStack ∨ ∃ F ∈ stack, FrameRealized K q nt v F) := by
   have hq3 : 3 ≤ q := by omega
@@ -2095,7 +2096,7 @@ theorem runStream_sound
           set op := rec64 &&& 7
           -- Helper for leaf/prune transitions popping `F` to `restStack` with `0 0 0 []`:
           have pop_sound :
-              runStream K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+              runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
                 fuel' buf' rem' chunks 0 0 0 [] restStack = true →
               (¬ FrameRealized K q nt v ⟨slots, active, uncov, sel, rootExcl, onSpine⟩) →
               ¬ (DStackRealized K q dCov [] ∨
@@ -2115,14 +2116,14 @@ theorem runStream_sound
           by_cases hop0 : (op == 0) = true
           · simp only [hop0, ↓reduceIte] at hrun
             set u := (rec64 >>> 3) &&& 1023
-            by_cases hg1 : (gAcc == 0 && wAcc == 0 && slots == 0 && uncov == 0 &&
+            by_cases hg1 : (allowTight && gAcc == 0 && wAcc == 0 && slots == 0 && uncov == 0 &&
                 decide (1 ≤ u) && decide (u ≤ nt)) = true
             · simp only [hg1, ↓reduceIte] at hrun
               by_cases hg2 : ((bitsToClasses sel nt 1).length == K &&
                   (mapMaskByUnit q K u sel == ((1 <<< K) - 1))) = true
               · simp only [hg2, ↓reduceIte] at hrun
                 simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hg1 hg2
-                obtain ⟨⟨_, hu1⟩, _hu2⟩ := hg1
+                obtain ⟨⟨⟨⟨⟨⟨hallow, _⟩, _⟩, _⟩, _⟩, hu1⟩, _hu2⟩ := hg1
                 obtain ⟨hlenK, hmap⟩ := hg2
                 refine pop_sound hrun (fun hFR => ?_)
                 obtain ⟨c₀, ⟨a₀, ha₀1, ha₀q, rfl, _⟩, hcReal⟩ := frameRealized_exists_c hFR
@@ -2210,7 +2211,7 @@ theorem runStream_sound
                   change (((u * a₀) * bInv : ℕ) : ℤ) % (q : ℤ) = (1 : ℤ) % (q : ℤ)
                   rw [← Int.natCast_emod, hb_inv, Int.emod_eq_of_lt (by norm_num) (by omega)]
                   rfl
-                apply htight
+                apply htight hallow
                 refine ⟨(bInv : ℤ), ((u * a₀ : ℕ) : ℤ), ε, σ, ?_, hε, fun i => ?_⟩
                 · rw [mul_comm]; exact hmod1
                 · have hmul1 := (hεmod i).mul_left (bInv : ℤ)
@@ -2734,7 +2735,7 @@ theorem runStream_sound
                               have hcard_c₀ : (classSet q c₀ \ selSet nt sel).card ≤ slots := hc₀Real.2.2.2
                               omega
                           have hrun' :
-                              runStream K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+                              runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
                                 fuel' buf' rem' chunks 0 0 0 [] (incF :: excF :: restStack) = true := by
                             dsimp only [incF, excF, excPair]
                             cases onSpine <;> simpa [letNat_eq] using hrun
@@ -3063,9 +3064,10 @@ theorem chainSegments_sound
     (hfull2K : full2K = (1 <<< (1 <<< K)) - 1)
     (hpatO : patO = mkPatO K)
     {v : Fin K → ℕ} (hv : IsCounterexample v) (hprim : IsPrimitive v)
-    (htight : IsTightLift K q (fun i => (v i : ℤ)) → False) :
+    {allowTight : Bool}
+    (htight : allowTight = true → IsTightLift K q (fun i => (v i : ℤ)) → False) :
     ∀ {st : List Frame},
-      ChainSegments K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO st →
+      ChainSegments allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO st →
       ¬ (∃ F ∈ st, FrameRealized K q nt v F) := by
   intro st hchain
   induction hchain with
@@ -3093,12 +3095,13 @@ Whenever `LaneFarkasVM.SegmentedPrimeGate ...` holds for a prime `q > K + 1` (`K
 `HypH K` and tight-orbit refutation `htight`, every primitive counterexample `v : Fin K → ℕ`
 satisfies `q ∣ ∏ i, v i`. -/
 theorem prime_dvd_of_segmentedPrimeGate
+    {allowTight : Bool}
     {K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K initUncov initAct : ℕ}
     {patO : List ℕ}
     (H : HypH K) (hK : 3 ≤ K) (hq : q.Prime) (hqK : K + 1 < q)
-    (htight : ∀ v : Fin K → ℕ, IsCounterexample v → IsPrimitive v →
+    (htight : allowTight = true → ∀ v : Fin K → ℕ, IsCounterexample v → IsPrimitive v →
       IsTightLift K q (fun i => (v i : ℤ)) → False)
-    (hsegGate : LaneFarkasVM.SegmentedPrimeGate K q nt spT covT invT rowMask maskEven fullTime
+    (hsegGate : LaneFarkasVM.SegmentedPrimeGate allowTight K q nt spT covT invT rowMask maskEven fullTime
       fullSpread full2K initUncov initAct patO) :
     ∀ v : Fin K → ℕ, IsCounterexample v → IsPrimitive v → q ∣ ∏ i, v i := by
   intro v hv hprim
@@ -3143,7 +3146,7 @@ theorem prime_dvd_of_segmentedPrimeGate
     intro j _
     by_cases hj0 : j = 0 <;> simp [hj0]
   have hnot := chainSegments_sound H hK hq hqK hnt_eq hnt2 hnt_hi
-    hsp_s hcov_s hinv_s hft_eq hfs_eq hme_eq hf2K_eq hpat_eq hv hprim (htight v hv hprim) hchain
+    hsp_s hcov_s hinv_s hft_eq hfs_eq hme_eq hf2K_eq hpat_eq hv hprim (fun ha => htight ha v hv hprim) hchain
   apply hnot ⟨root, List.mem_singleton_self _, ?_⟩
   refine ⟨fun _ _ _ _ htb => by simp [root] at htb, ?_⟩
   dsimp only [root]
@@ -3279,7 +3282,7 @@ theorem prime_dvd_of_verifyPrimeGate
         · rfl
         · simp [hbad1] at hnot1
     have hnot := runStream_sound H hK hq hqK hnt_eq hnt2 hnt_hi
-      hsp_s hcov_s hinv_s hft_eq hfs_eq hme_eq hf2K_eq hpat_eq hv hprim (htight v hv hprim)
+      hsp_s hcov_s hinv_s hft_eq hfs_eq hme_eq hf2K_eq hpat_eq hv hprim (fun _ => htight v hv hprim)
       (by simp)
       (nRecords + chunks.length + 16) 0 0 chunks 0 0 0 [] [root]
       (fun F hmem => by rw [List.mem_singleton.mp hmem]; exact hrootWF)
@@ -3340,27 +3343,37 @@ theorem prime_dvd_of_verifyPrimeGate
       omega
   · simp [hhdr] at hgate
 
+/-- Specialized segmented prime-gate bridge for `K = 7` (`N = 8 = 2^3`, `allowTight = false`). -/
+theorem prime_dvd_P7_of_segGate
+    {q nt spT covT invT rowMask maskEven fullTime fullSpread full2K initUncov initAct : ℕ}
+    {patO : List ℕ}
+    (hq : q.Prime) (hqK : 8 < q) (H7 : HypH 7)
+    (hgate : LaneFarkasVM.SegmentedPrimeGate false 7 q nt spT covT invT rowMask maskEven fullTime
+      fullSpread full2K initUncov initAct patO) :
+    ∀ v : Fin 7 → ℕ, IsCounterexample v → IsPrimitive v → q ∣ ∏ i, v i :=
+  prime_dvd_of_segmentedPrimeGate H7 (by decide) hq hqK (fun h => Bool.noConfusion h) hgate
+
 /-- Specialized segmented prime-gate bridge for `K = 8` (`q ∈ P8`). -/
 theorem prime_dvd_P8_of_segGate
     {q nt spT covT invT rowMask maskEven fullTime fullSpread full2K initUncov initAct : ℕ}
     {patO : List ℕ}
     (hqP8 : q ∈ P8) (hqK : 9 < q) (H8 : HypH 8)
-    (hgate : LaneFarkasVM.SegmentedPrimeGate 8 q nt spT covT invT rowMask maskEven fullTime
+    (hgate : LaneFarkasVM.SegmentedPrimeGate true 8 q nt spT covT invT rowMask maskEven fullTime
       fullSpread full2K initUncov initAct patO) :
     ∀ v : Fin 8 → ℕ, IsCounterexample v → IsPrimitive v → q ∣ ∏ i, v i :=
   prime_dvd_of_segmentedPrimeGate H8 (by decide) (P8_prime q hqP8) hqK
-    (fun _ hv hprim hlift => tight_contra_P8 hqP8 H8 hv hprim hlift) hgate
+    (fun _ _ hv hprim hlift => tight_contra_P8 hqP8 H8 hv hprim hlift) hgate
 
 /-- Specialized segmented prime-gate bridge for `K = 9` (`q ∈ P9`). -/
 theorem prime_dvd_P9_of_segGate
     {q nt spT covT invT rowMask maskEven fullTime fullSpread full2K initUncov initAct : ℕ}
     {patO : List ℕ}
     (hqP9 : q ∈ P9) (hqK : 10 < q) (H9 : HypH 9)
-    (hgate : LaneFarkasVM.SegmentedPrimeGate 9 q nt spT covT invT rowMask maskEven fullTime
+    (hgate : LaneFarkasVM.SegmentedPrimeGate true 9 q nt spT covT invT rowMask maskEven fullTime
       fullSpread full2K initUncov initAct patO) :
     ∀ v : Fin 9 → ℕ, IsCounterexample v → IsPrimitive v → q ∣ ∏ i, v i :=
   prime_dvd_of_segmentedPrimeGate H9 (by decide) (P9_prime q hqP9) hqK
-    (fun _ hv hprim hlift => tight_contra_P9 hqP9 H9 hv hprim hlift) hgate
+    (fun _ _ hv hprim hlift => tight_contra_P9 hqP9 H9 hv hprim hlift) hgate
 
 /-- Specialized prime-gate bridge for `K = 8` (`q ∈ P8`). -/
 theorem prime_dvd_P8_of_gate

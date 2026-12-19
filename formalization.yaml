@@ -18,15 +18,16 @@ project:
     up_to_ten_runners for 1 <= n <= 9), reproduced verbatim from
     FormalConjectures/Wikipedia/LonelyRunnerConjecture.lean in google-deepmind/formal-conjectures,
     over all injective tuples v : Fin n -> Z of nonzero integer velocities.
-    Cases m = 5, 6, 7 are proved via Dirichlet-mediant coordinate bounds and static kernel-replayed
-    branch-and-bound / dyadic-lifting certificates (decide +kernel). Cases m = 8, 9 (nine and ten
-    runners) are proved via unconditional Korkine-Zolotarev projected-lattice rational collision
-    covolume bounds (LRC89/KZBasis.lean), composite-N block-shift cylinder-mask tight-orbit
-    refutations for N = 9 and N = 10 (LRC89/Tight89.lean), and 1,124 Init-only segmented 8-bit
-    lane-packed Farkas and inline dyadic kernel shards (LRC89/LaneFarkasVM.lean,
-    LRC89/LaneFarkasBridge.lean, LRC89/LRC8/, and LRC89/LRC9/). The general open lonely runner
-    conjecture for arbitrary runner counts and computer-assisted bounds beyond ten runners are not
-    claimed in this package.
+    Cases m = 5, 6 are proved via Dirichlet-mediant coordinate bounds and static kernel-replayed
+    branch-and-bound / dyadic-lifting certificates (decide +kernel). Case m = 7 (eight runners)
+    combines the Dirichlet-mediant coordinate bound with 93 Init-only segmented 8-bit lane-packed
+    Farkas and 2-adic lifting shards (LRC89/LRC7/). Cases m = 8, 9 (nine and ten runners) are proved
+    via unconditional Korkine-Zolotarev projected-lattice rational collision covolume bounds
+    (LRC89/KZBasis.lean), composite-N block-shift cylinder-mask tight-orbit refutations for N = 9
+    and N = 10 (LRC89/Tight89.lean), and 1,320 Init-only segmented 8-bit lane-packed Farkas and
+    inline dyadic kernel shards (LRC89/LaneFarkasVM.lean, LRC89/LaneFarkasBridge.lean, LRC89/LRC8/,
+    and LRC89/LRC9/). The general open lonely runner conjecture for arbitrary runner counts and
+    computer-assisted bounds beyond ten runners are not claimed in this package.
   authors:
     - name: "David H. Silver"
       orcid: "0000-0002-3071-304X"
@@ -75,9 +76,9 @@ sources:
     relationship: "independently-proves"
     author_endorsement: "not-contacted"
     note: >
-      Original proof of the eight-runner case (m = 7); LonelyRunner/LRC7.lean proves LRC 7 via a
-      Dirichlet-mediant coordinate bound (v_i <= 28^6) and a 31-prime static dyadic-lifting kernel
-      sieve.
+      Original proof of the eight-runner case (m = 7); LRC89/LRC7.lean proves LRC 7 via a
+      Dirichlet-mediant coordinate bound (v_i <= 28^6) and a 31-prime segmented Lane-Farkas and
+      2-adic lifting kernel sieve.
   - title: "The lonely runner conjecture holds for nine runners"
     authors: ["Matthieu Rosenfeld"]
     id: "https://arxiv.org/abs/2512.01912"
@@ -137,11 +138,12 @@ related_formalizations:
   - id: "https://github.com/silverdavi/lonely-runner"
     relationship: "adapts"
     note: >
-      Standalone Comparator packaging of the author's own LonelyRunner modules (for m <= 7, with
+      Standalone Comparator packaging of the author's own LonelyRunner modules (for m <= 6, with
       multi-line static certificate lists wrapped below 7,900 lines per file) and LRC89 modules
-      (for m = 8, 9), including all 1,124 generated Init-only segment modules
-      LRC89/LRC8/Segs/P*.lean and LRC89/LRC9/Segs/P*.lean omitted for repository size from
-      lean_sota/LRC89_core in silverdavi/lonely-runner (doi:10.5281/zenodo.25305946).
+      (for m = 7, 8, 9), including all 1,413 generated Init-only segment modules
+      LRC89/LRC7/Segs/P*.lean, LRC89/LRC8/Segs/P*.lean, and LRC89/LRC9/Segs/P*.lean omitted for
+      repository size from lean_sota/LRC89_core in silverdavi/lonely-runner
+      (doi:10.5281/zenodo.25305946).
   - id: "https://github.com/ElVec1o/lonely-runner-eight-and-nine-runners"
     relationship: "independent"
     note: >
@@ -160,8 +162,8 @@ classification:
 
 status:
   scope: >
-    Challenge.lean (106 lines, importing Mathlib only) declares 8 unconditional target theorems
-    with deliberate `by sorry` placeholders as required by Comparator. Solution.lean and all 1,234
+    Challenge.lean (107 lines, importing Mathlib only) declares 8 unconditional target theorems
+    with deliberate `by sorry` placeholders as required by Comparator. Solution.lean and all 1,522
     supporting proof modules in LonelyRunner/ and LRC89/ start with `module`, have at most 7,875
     lines per file, and compile with zero sorry, zero native_decide, zero external file reads, and
     only `[propext, Classical.choice, Quot.sound]`.
@@ -183,7 +185,7 @@ status:
       axioms: ["propext", "Classical.choice", "Quot.sound"]
       comparator_config: "comparator.json"
     - declaration: "LonelyRunner.lrc_seven"
-      file: "LonelyRunner/LRC7.lean"
+      file: "LRC89/LRC7.lean"
       sorry_count: 0
       axioms: ["propext", "Classical.choice", "Quot.sound"]
       comparator_config: "comparator.json"

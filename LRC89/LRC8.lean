@@ -1,7 +1,7 @@
 module
 
 public import Mathlib
-public import LonelyRunner.LRC7
+public import LRC89.LRC7
 public import LonelyRunner.UpTo15.FlagNumerics
 public import LRC89.KZBasis
 public import LRC89.LaneFarkasBridge

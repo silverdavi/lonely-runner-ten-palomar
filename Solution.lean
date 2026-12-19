@@ -19,7 +19,7 @@ module
 public import LonelyRunner.Defs
 public import LonelyRunner.LRC5
 public import LonelyRunner.LRC6
-public import LonelyRunner.LRC7
+public import LRC89.LRC7
 public import LRC89.LRC8
 public import LRC89.LRC9
 public import LRC89.FormalConjecturesBridge
