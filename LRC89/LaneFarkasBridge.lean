@@ -27,10 +27,476 @@ callback to `tight_contra_P8` and `tight_contra_P9`.
 
 namespace LonelyRunner
 
+
+/-! ## §0  Reference Specification VM (`SpecVM`) and Equivalence to Primitive-`Nat` `LaneFarkasVM` -/
+
+namespace SpecVM
+
+abbrev Frame := LaneFarkasVM.Frame
+abbrev DFrame := LaneFarkasVM.DFrame
+
+@[inline] def letNat {α : Type} (x : Nat) (k : Nat → α) : α :=
+  match x with
+  | 0 => k 0
+  | n + 1 => k (n + 1)
+
+def letList {α : Type} : List Nat → (List Nat → α) → α
+  | [], k => k []
+  | x :: xs, k =>
+    letNat x (fun vx => letList xs (fun vxs => k (vx :: vxs)))
+
+def foldedMod (q a : Nat) : Nat :=
+  let r := a % q
+  if r ≤ q - r then r else q - r
+
+def powMod (base exp q : Nat) : Nat :=
+  let rec go (fuel b e acc : Nat) : Nat :=
+    match fuel with
+    | 0 => acc
+    | f + 1 =>
+      if e == 0 then acc
+      else go f ((b * b) % q) (e >>> 1) (if (e &&& 1) == 1 then (acc * b) % q else acc)
+  go 16 (base % q) exp 1
+
+def expectedTables (K q nt : Nat) : Nat × Nat × Nat :=
+  let N := K + 1
+  let rec loopT (t spAcc : Nat) : Nat :=
+    match t with
+    | 0 => spAcc
+    | t' + 1 =>
+      let curT := t' + 1
+      let rec loopX (x rowSp : Nat) : Nat :=
+        match x with
+        | 0 => rowSp
+        | x' + 1 =>
+          let curX := x' + 1
+          loopX x' (if N * foldedMod q (curT * curX) < q then rowSp ||| (1 <<< (8 * x')) else rowSp)
+      loopT t' (spAcc ||| (loopX nt 0 <<< (8 * nt * t')))
+  let rec loopXI (x covAcc invAcc : Nat) : Nat × Nat :=
+    match x with
+    | 0 => (covAcc, invAcc)
+    | x' + 1 =>
+      let curX := x' + 1
+      let rec loopTc (t cMask : Nat) : Nat :=
+        match t with
+        | 0 => cMask
+        | t' + 1 =>
+          let curT := t' + 1
+          loopTc t' (if N * foldedMod q (curT * curX) < q then cMask ||| (1 <<< t') else cMask)
+      let fInv := foldedMod q (powMod curX (q - 2) q)
+      loopXI x' (covAcc ||| (loopTc nt 0 <<< (nt * x'))) (invAcc ||| (fInv <<< (16 * x')))
+  match loopXI nt 0 0 with
+  | (cT, iT) => (loopT nt 0, cT, iT)
+
+export LaneFarkasVM (dBlockMask dRepMask dFastPat mkPatO mkSpread mkEven)
+
+@[inline] def getSp (spT nt rowMask t : Nat) : Nat :=
+  (spT >>> (8 * nt * (t - 1))) &&& rowMask
+
+@[inline] def getCov (covT nt fullTime x : Nat) : Nat :=
+  (covT >>> (nt * (x - 1))) &&& fullTime
+
+@[inline] def getInv (invT x : Nat) : Nat :=
+  (invT >>> (16 * (x - 1))) &&& 65535
+
+@[inline] def lagrangianExcess (gAcc active maskEven tau : Nat) : Nat :=
+  let d := (gAcc &&& (127 * active)) + (128 - tau) * active
+  let hb := (d >>> 7) &&& active
+  let e := d &&& (hb * 127)
+  let e1 := (e &&& maskEven) + ((e >>> 8) &&& maskEven)
+  e1 % 65535
+
+@[inline] def addPlane (nt uncov spT rowMask p g wTot : Nat) : Bool × Nat × Nat :=
+  let w := (p >>> 9) &&& 15
+  if w == 0 then (true, g, wTot)
+  else
+    let t := p &&& 511
+    if 1 ≤ t && t ≤ nt && (((uncov >>> (t - 1)) &&& 1) == 1) then
+      let wTot' := wTot + w
+      if wTot' ≤ 63 then (true, g + w * getSp spT nt rowMask t, wTot')
+      else (false, 0, 0)
+    else (false, 0, 0)
+
+@[inline] def add3Planes (nt uncov spT rowMask p1 p2 p3 g wTot : Nat) : Bool × Nat × Nat :=
+  match addPlane nt uncov spT rowMask p1 g wTot with
+  | (false, _, _) => (false, 0, 0)
+  | (true, g1, w1) =>
+    match addPlane nt uncov spT rowMask p2 g1 w1 with
+    | (false, _, _) => (false, 0, 0)
+    | (true, g2, w2) => addPlane nt uncov spT rowMask p3 g2 w2
+
+def symKillSpread (q nt x invT : Nat) (rootExcl : Nat) : Nat :=
+  let rec go (fuel m acc : Nat) : Nat :=
+    match fuel with
+    | 0 => acc
+    | f + 1 =>
+      if m == 0 then acc
+      else
+        let b := Nat.log2 m
+        let z := foldedMod q (x * getInv invT (b + 1))
+        go f (m ^^^ (1 <<< b)) (acc ||| (1 <<< (8 * (z - 1))))
+  go nt rootExcl 0
+
+def mapMaskByUnit (q K u sel : Nat) : Nat :=
+  let rec go (fuel m acc : Nat) : Nat :=
+    match fuel with
+    | 0 => acc
+    | f + 1 =>
+      if m == 0 then acc
+      else
+        let b := Nat.log2 m
+        let z := foldedMod q (u * (b + 1))
+        go f (m ^^^ (1 <<< b)) (acc ||| (1 <<< (z - 1)))
+  go (K + 2) sel 0
+
+def bitsToClasses (sel : Nat) : Nat → Nat → List Nat
+  | 0, _ => []
+  | rem + 1, x =>
+    let rest := bitsToClasses sel rem (x + 1)
+    if ((sel >>> (x - 1)) &&& 1) == 1 then x :: rest else rest
+
+def dKillMaskAux (K M2 N full2K T : Nat) : List Nat → List Nat → Nat → Nat
+  | [], [], acc => acc
+  | a :: ws, p :: ps, acc =>
+    let b0 := (K + 1) * foldedMod M2 (T * a) < M2
+    let b1 := (K + 1) * foldedMod M2 (T * (a + N)) < M2
+    let m0 := if b0 then 0 else full2K ^^^ p
+    let m1 := if b1 then 0 else p
+    let cur := m0 ||| m1
+    if cur == 0 then 0
+    else letNat (acc &&& cur) (fun acc' => dKillMaskAux K M2 N full2K T ws ps acc')
+  | _, _, _ => 0
+
+@[inline] def addDWit (K M2 N full2K : Nat) (w patO : List Nat) (T cov : Nat) : Nat :=
+  if T == 0 then cov
+  else cov ||| dKillMaskAux K M2 N full2K T w patO full2K
+
+@[inline] def add4DWits (K M2 N full2K : Nat) (w patO : List Nat) (t1 t2 t3 t4 cov : Nat) : Nat :=
+  letNat (addDWit K M2 N full2K w patO t1 cov) fun c1 =>
+  letNat (addDWit K M2 N full2K w patO t2 c1) fun c2 =>
+  letNat (addDWit K M2 N full2K w patO t3 c2) fun c3 =>
+  addDWit K M2 N full2K w patO t4 c3
+
+def parityBits : List Nat → Nat → Nat
+  | [], _ => 0
+  | a :: ws, j => (if a % 2 == 1 then 1 <<< j else 0) ||| parityBits ws (j + 1)
+
+def odd1Neighbors (δev : Nat) : Nat → Nat → Nat
+  | 0, _ => 0
+  | r + 1, j => (1 <<< (δev ^^^ (1 <<< j))) ||| odd1Neighbors δev r (j + 1)
+
+@[inline] def freeEvenOdd1Mask (K e : Nat) (w : List Nat) : Nat :=
+  if e == 0 then
+    let δev := parityBits w 0
+    (1 <<< δev) ||| odd1Neighbors δev K 0
+  else 0
+
+def childOf (N δ : Nat) : List Nat → Nat → List Nat
+  | [], _ => []
+  | a :: ws, j => (a + N * (if ((δ >>> j) &&& 1) == 1 then 1 else 0)) :: childOf N δ ws (j + 1)
+
+def frameEq (a b : Frame) : Bool :=
+  a.slots == b.slots && a.active == b.active && a.uncov == b.uncov &&
+  a.sel == b.sel && a.rootExcl == b.rootExcl && a.onSpine == b.onSpine
+
+def stackEq : List Frame → List Frame → Bool
+  | [], [] => true
+  | a :: as, b :: bs => frameEq a b && stackEq as bs
+  | _, _ => false
+
+def checkDisjointSelAct (sel active : Nat) : Nat → Nat → Bool
+  | 0, _ => true
+  | r + 1, j =>
+    (!((((sel >>> j) &&& 1) == 1) && (((active >>> (8 * j)) &&& 1) == 1))) &&
+      checkDisjointSelAct sel active r (j + 1)
+
+def checkUncovSel (nt covT fullTime uncov sel : Nat) : Nat → Nat → Bool
+  | 0, _ => true
+  | r + 1, x =>
+    (if ((sel >>> (x - 1)) &&& 1) == 1 then
+      (uncov &&& getCov covT nt fullTime x) == 0
+    else true) && checkUncovSel nt covT fullTime uncov sel r (x + 1)
+
+def checkFrameWF (nt covT fullTime fullSpread : Nat) (F : Frame) : Bool :=
+  ((F.active &&& fullSpread) == F.active) &&
+  ((F.sel >>> nt) == 0) &&
+  checkDisjointSelAct F.sel F.active nt 0 &&
+  ((F.rootExcl >>> nt) == 0) &&
+  checkUncovSel nt covT fullTime F.uncov F.sel nt 1
+
+def checkStackWF (nt covT fullTime fullSpread : Nat) : List Frame → Bool
+  | [] => true
+  | F :: fs =>
+    checkFrameWF nt covT fullTime fullSpread F &&
+      checkStackWF nt covT fullTime fullSpread fs
+
+def pushRemChildren (e1 N : Nat) (w : List Nat) : Nat → Nat → List DFrame → Option (List DFrame)
+  | 0, rem, acc => if rem == 0 then some acc else none
+  | fuel + 1, rem, acc =>
+    if rem == 0 then some acc
+    else
+      letNat (Nat.log2 rem) fun δ =>
+      letNat (rem ^^^ (1 <<< δ)) fun rem' =>
+      letList (childOf N δ w 0) fun cw =>
+      pushRemChildren e1 N w fuel rem' (⟨e1, cw⟩ :: acc)
+
+def pushCandDFrames (baseW : List Nat) (sel active : Nat) : Nat → Nat → List DFrame → List DFrame
+  | 0, _, acc => acc
+  | rem + 1, x, acc =>
+    let inSel := ((sel >>> (x - 1)) &&& 1) == 1
+    let inAct := ((active >>> (8 * (x - 1))) &&& 1) == 1
+    let acc' := if inSel || inAct then letList (baseW ++ [x]) (fun wx => ⟨0, wx⟩ :: acc) else acc
+    pushCandDFrames baseW sel active rem (x + 1) acc'
+
+@[inline] def stepDyadicRecord
+    (K q full2K : Nat) (patO : List Nat)
+    (e : Nat) (w : List Nat) (dRest : List DFrame)
+    (rec64 dCov : Nat) : Option (Nat × List DFrame) :=
+  let hasMore := ((rec64 >>> 3) &&& 1) == 1
+  let t1 := (rec64 >>> 4) &&& 16383
+  let t2 := (rec64 >>> 18) &&& 16383
+  let t3 := (rec64 >>> 32) &&& 16383
+  let t4 := (rec64 >>> 46) &&& 16383
+  let N := (1 <<< e) * q
+  let M2 := 2 * N
+  letNat (add4DWits K M2 N full2K w patO t1 t2 t3 t4 dCov) fun dCov' =>
+  if hasMore then
+    some (dCov', ⟨e, w⟩ :: dRest)
+  else
+    let freeM := freeEvenOdd1Mask K e w
+    letNat (full2K &&& (full2K ^^^ (dCov' ||| freeM))) fun rem =>
+    if rem == 0 then
+      some (0, dRest)
+    else if e < 13 then
+      match pushRemChildren (e + 1) N w 128 rem dRest with
+      | none => none
+      | some dStack' => some (0, dStack')
+    else none
+
+def runStream
+    (allowTight : Bool)
+    (K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K : Nat)
+    (patO : List Nat) (outStack : List Frame)
+    (fuel : Nat) (buf rem : Nat) (chunks : List Nat) (gAcc wAcc dCov : Nat)
+    (dStack : List DFrame) (stack : List Frame) : Bool :=
+  match fuel with
+  | 0 => false
+  | fuel' + 1 =>
+    match dStack with
+    | ⟨e, w⟩ :: dRest =>
+      if rem == 0 then
+        match chunks with
+        | [] => false
+        | c :: cs =>
+          runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+            fuel' c 8 cs gAcc wAcc dCov dStack stack
+      else
+        let rec64 := buf &&& 0xFFFFFFFFFFFFFFFF
+        letNat (buf >>> 64) fun buf' =>
+        let rem' := rem - 1
+        if (rec64 &&& 7) == 6 then
+          match stepDyadicRecord K q full2K patO e w dRest rec64 dCov with
+          | none => false
+          | some (dCov', dStack') =>
+            runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+              fuel' buf' rem' chunks gAcc wAcc dCov' dStack' stack
+        else false
+    | [] =>
+      match stack with
+      | [] => stackEq [] outStack && buf == 0 && chunks.isEmpty && gAcc == 0 && wAcc == 0 && dCov == 0
+      | ⟨slots, active, uncov, sel, rootExcl, onSpine⟩ :: restStack =>
+        if rem == 0 then
+          match chunks with
+          | [] =>
+            stackEq (⟨slots, active, uncov, sel, rootExcl, onSpine⟩ :: restStack) outStack &&
+              buf == 0 && gAcc == 0 && wAcc == 0 && dCov == 0
+          | c :: cs =>
+            runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+              fuel' c 8 cs gAcc wAcc 0 [] stack
+        else
+          let rec64 := buf &&& 0xFFFFFFFFFFFFFFFF
+          letNat (buf >>> 64) fun buf' =>
+          let rem' := rem - 1
+          let op := rec64 &&& 7
+          if op == 0 then
+            let u := (rec64 >>> 3) &&& 1023
+            if allowTight && gAcc == 0 && wAcc == 0 && slots == 0 && uncov == 0 && 1 ≤ u && u ≤ nt then
+              if (bitsToClasses sel nt 1).length == K &&
+                 mapMaskByUnit q K u sel == (1 <<< K) - 1 then
+                runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+                  fuel' buf' rem' chunks 0 0 0 [] restStack
+              else false
+            else false
+          else if op == 1 then
+            let t := rec64 >>> 3
+            if gAcc == 0 && wAcc == 0 && 1 ≤ t && t ≤ nt && (((uncov >>> (t - 1)) &&& 1) == 1) then
+              if slots == 0 || ((getSp spT nt rowMask t &&& active) == 0) then
+                runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+                  fuel' buf' rem' chunks 0 0 0 [] restStack
+              else false
+            else false
+          else if op == 4 then
+            let p1 := (rec64 >>> 3) &&& 8191
+            let p2 := (rec64 >>> 16) &&& 8191
+            let p3 := (rec64 >>> 29) &&& 8191
+            let p4 := (rec64 >>> 42) &&& 8191
+            match add3Planes nt uncov spT rowMask p1 p2 p3 gAcc wAcc with
+            | (false, _, _) => false
+            | (true, g3, w3) =>
+              match addPlane nt uncov spT rowMask p4 g3 w3 with
+              | (false, _, _) => false
+              | (true, g4, w4) =>
+                letNat g4 fun vg4 => letNat w4 fun vw4 =>
+                runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+                  fuel' buf' rem' chunks vg4 vw4 0 [] stack
+          else if op == 2 then
+            let tau := (rec64 >>> 3) &&& 127
+            let p1  := (rec64 >>> 10) &&& 8191
+            let p2  := (rec64 >>> 23) &&& 8191
+            let p3  := (rec64 >>> 36) &&& 8191
+            match add3Planes nt uncov spT rowMask p1 p2 p3 gAcc wAcc with
+            | (false, _, _) => false
+            | (true, gTot, wTot) =>
+              if 1 ≤ wTot && wTot ≤ 63 && tau ≤ 64 then
+                let ex := lagrangianExcess gTot active maskEven tau
+                if slots * tau + ex < wTot then
+                  runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+                    fuel' buf' rem' chunks 0 0 0 [] restStack
+                else false
+              else false
+          else if op == 5 then
+            let tau1 := (rec64 >>> 3) &&& 127
+            let req  := (rec64 >>> 10) &&& 127
+            let p1   := (rec64 >>> 17) &&& 8191
+            let p2   := (rec64 >>> 30) &&& 8191
+            let p3   := (rec64 >>> 43) &&& 8191
+            match add3Planes nt uncov spT rowMask p1 p2 p3 gAcc wAcc with
+            | (false, _, _) => false
+            | (true, gTot, wTot) =>
+              if 1 ≤ slots && 1 ≤ wTot && wTot ≤ 63 && tau1 ≤ 64 && 1 ≤ req && req ≤ 64 then
+                let ex1 := lagrangianExcess gTot active maskEven tau1
+                if (slots - 1) * tau1 + ex1 + req ≤ wTot then
+                  let dReq := (gTot &&& (127 * active)) + (128 - req) * active
+                  letNat ((dReq >>> 7) &&& active) fun act' =>
+                  runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+                    fuel' buf' rem' chunks 0 0 0 []
+                    (⟨slots, act', uncov, sel, rootExcl, onSpine⟩ :: restStack)
+                else false
+              else false
+          else if op == 3 then
+            let x := rec64 >>> 3
+            if gAcc == 0 && wAcc == 0 && 1 ≤ slots && 2 ≤ x && x ≤ nt then
+              let laneBit := 1 <<< (8 * (x - 1))
+              if (active &&& laneBit) == laneBit then
+                let actBase := active ^^^ laneBit
+                let killInc := if rootExcl == 0 then 0 else symKillSpread q nt x invT rootExcl
+                let actInc := actBase &&& (fullSpread ^^^ killInc)
+                let uncInc := uncov &&& (fullTime ^^^ getCov covT nt fullTime x)
+                let selInc := sel ||| (1 <<< (x - 1))
+                let (actExc, rExclExc) :=
+                  if onSpine then
+                    let invX := getInv invT x
+                    let invBit := 1 <<< (8 * (invX - 1))
+                    (actBase &&& (fullSpread ^^^ invBit), rootExcl ||| (1 <<< (x - 1)))
+                  else
+                    (actBase, rootExcl)
+                letNat (slots - 1) fun sInc =>
+                letNat actInc fun vActInc =>
+                letNat uncInc fun vUncInc =>
+                letNat selInc fun vSelInc =>
+                letNat actExc fun vActExc =>
+                letNat rExclExc fun vRExclExc =>
+                runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+                  fuel' buf' rem' chunks 0 0 0 []
+                  (⟨sInc, vActInc, vUncInc, vSelInc, rootExcl, false⟩ ::
+                   ⟨slots, vActExc, uncov, sel, vRExclExc, onSpine⟩ :: restStack)
+              else false
+            else false
+          else if op == 6 then
+            if gAcc == 0 && wAcc == 0 && slots == 0 && uncov == 0 then
+              letList (bitsToClasses sel nt 1) fun w =>
+              if w.length == K then
+                match stepDyadicRecord K q full2K patO 0 w [] rec64 0 with
+                | none => false
+                | some (dCov', dStack') =>
+                  runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+                    fuel' buf' rem' chunks 0 0 dCov' dStack' restStack
+              else false
+            else false
+          else if op == 7 then
+            if gAcc == 0 && wAcc == 0 && slots == 1 && uncov == 0 then
+              letList (bitsToClasses sel nt 1) fun baseW =>
+              if baseW.length == K - 1 then
+                let dStack' := pushCandDFrames baseW sel active nt 1 []
+                runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack
+                  fuel' buf' rem' chunks 0 0 0 dStack' restStack
+              else false
+            else false
+          else false
+
+
+
+def verifyGateHeader
+    (K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K initUncov initAct : Nat)
+    (patO : List Nat) : Bool :=
+  let (eSp, eCov, eInv) := expectedTables K q nt
+  nt == (q - 1) / 2 && nt ≥ 2 && nt < 255 &&
+  spT == eSp && covT == eCov && invT == eInv &&
+  rowMask == (1 <<< (8 * nt)) - 1 && fullTime == (1 <<< nt) - 1 &&
+  fullSpread == mkSpread nt 0 && maskEven == mkEven ((nt + 1) / 2) 0 &&
+  full2K == (1 <<< (1 <<< K)) - 1 && patO == mkPatO K &&
+  initUncov == (fullTime &&& (fullTime ^^^ getCov covT nt fullTime 1)) &&
+  initAct == (fullSpread ^^^ 1)
+
+def verifyPrimeGate
+    (K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K initUncov initAct : Nat)
+    (patO : List Nat) (nRecords : Nat) (chunks : List Nat) : Bool :=
+  if verifyGateHeader K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K
+       initUncov initAct patO then
+    let root : Frame := ⟨K - 1, initAct, initUncov, 1, 0, true⟩
+    letList patO fun vPatO =>
+    runStream true K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K vPatO []
+      (nRecords + chunks.length + 16) 0 0 chunks 0 0 0 [] [root]
+  else false
+
+def verifySegment
+    (allowTight : Bool)
+    (K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K : Nat)
+    (patO : List Nat) (inStack outStack : List Frame)
+    (nRecords : Nat) (chunks : List Nat) : Bool :=
+  if checkStackWF nt covT fullTime fullSpread inStack then
+    letList patO fun vPatO =>
+    runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K vPatO outStack
+      (nRecords + chunks.length + 16) 0 0 chunks 0 0 0 [] inStack
+  else false
+
+inductive ChainSegments
+    (allowTight : Bool)
+    (K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K : Nat)
+    (patO : List Nat) : List Frame → Prop where
+  | done : ChainSegments allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO []
+  | step {inStack outStack : List Frame} {nRecs : Nat} {chunks : List Nat} :
+      verifySegment allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K
+        patO inStack outStack nRecs chunks = true →
+      ChainSegments allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO outStack →
+      ChainSegments allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO inStack
+
+def SegmentedPrimeGate
+    (allowTight : Bool)
+    (K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K initUncov initAct : Nat)
+    (patO : List Nat) : Prop :=
+  verifyGateHeader K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K
+    initUncov initAct patO = true ∧
+  ChainSegments allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K patO
+    [⟨K - 1, initAct, initUncov, 1, 0, true⟩]
+
+end SpecVM
+
 namespace LaneFarkasBridge
 
 open scoped BigOperators
-open LaneFarkasVM
+open LaneFarkasVM (dBlockMask dRepMask dFastPat mkPatO mkSpread mkEven)
+open SpecVM
 
 /-! ## §1  Unified `W`-Bit Chunk Packing & 8-Bit Lane SIMD Arithmetic -/
 
@@ -573,22 +1039,22 @@ theorem shift_and_one_beq (x k : ℕ) : (((x >>> k) &&& 1) == 1) = Nat.testBit x
   rcases Nat.mod_two_eq_zero_or_one (x >>> k) with h | h <;> simp [h]
 
 theorem vm_foldedMod_eq (q a : ℕ) :
-    LaneFarkasVM.foldedMod q a = LonelyRunner.foldedMod q a := by
-  unfold LaneFarkasVM.foldedMod LonelyRunner.foldedMod
+    SpecVM.foldedMod q a = LonelyRunner.foldedMod q a := by
+  unfold SpecVM.foldedMod LonelyRunner.foldedMod
   dsimp only
   split_ifs with h
   · exact (min_eq_left h).symm
   · exact (min_eq_right (by omega)).symm
 
 theorem vm_foldedMod_eq_of_le_half {q a : ℕ} (hq : 0 < q) (ha : 2 * a ≤ q) :
-    LaneFarkasVM.foldedMod q a = a := by
+    SpecVM.foldedMod q a = a := by
   rw [vm_foldedMod_eq]
   unfold LonelyRunner.foldedMod
   have hlt : a < q := by omega
   rw [Nat.mod_eq_of_lt hlt, min_eq_left (by omega)]
 
 theorem vm_foldedMod_bounds {q a : ℕ} (hq3 : 3 ≤ q) (hqodd : q % 2 = 1) (hnd : ¬ q ∣ a) :
-    1 ≤ LaneFarkasVM.foldedMod q a ∧ LaneFarkasVM.foldedMod q a ≤ (q - 1) / 2 := by
+    1 ≤ SpecVM.foldedMod q a ∧ SpecVM.foldedMod q a ≤ (q - 1) / 2 := by
   rw [vm_foldedMod_eq]
   unfold LonelyRunner.foldedMod
   have hpos : 0 < a % q := Nat.pos_of_ne_zero (fun h0 => hnd (Nat.dvd_of_mod_eq_zero h0))
@@ -598,7 +1064,7 @@ theorem vm_foldedMod_bounds {q a : ℕ} (hq3 : 3 ≤ q) (hqodd : q % 2 = 1) (hnd
 /-- If `(A : ℤ) ≡ ±(y : ℤ) [ZMOD q]` and `1 ≤ y ≤ (q - 1) / 2`, then `foldedMod q A = y`. -/
 theorem vm_foldedMod_of_modEq_pm {q A y : ℕ} (hq3 : 3 ≤ q) (hy1 : 1 ≤ y) (hy2 : y ≤ (q - 1) / 2)
     (hpm : (A : ℤ) ≡ (y : ℤ) [ZMOD (q : ℤ)] ∨ (A : ℤ) ≡ -(y : ℤ) [ZMOD (q : ℤ)]) :
-    LaneFarkasVM.foldedMod q A = y := by
+    SpecVM.foldedMod q A = y := by
   rw [vm_foldedMod_eq]
   unfold LonelyRunner.foldedMod
   rcases hpm with hpos | hneg
@@ -620,8 +1086,8 @@ theorem vm_foldedMod_of_modEq_pm {q A y : ℕ} (hq3 : 3 ≤ q) (hy1 : 1 ≤ y) (
     rw [hmod, show q - (q - y) = y by omega, min_eq_right (by omega)]
 
 theorem vm_foldedMod_exists_sign {q A : ℕ} (hq : 0 < q) :
-    ∃ ε : ℤ, (ε = 1 ∨ ε = -1) ∧ ((LaneFarkasVM.foldedMod q A : ℕ) : ℤ) ≡ ε * (A : ℤ) [ZMOD (q : ℤ)] := by
-  have heq : LaneFarkasVM.foldedMod q A = classOf q (A : ℤ) := by
+    ∃ ε : ℤ, (ε = 1 ∨ ε = -1) ∧ ((SpecVM.foldedMod q A : ℕ) : ℤ) ≡ ε * (A : ℤ) [ZMOD (q : ℤ)] := by
+  have heq : SpecVM.foldedMod q A = classOf q (A : ℤ) := by
     rw [vm_foldedMod_eq]
     unfold LonelyRunner.foldedMod classOf
     rw [← Int.natCast_emod, Int.toNat_natCast]
@@ -629,7 +1095,7 @@ theorem vm_foldedMod_exists_sign {q A : ℕ} (hq : 0 < q) :
   exact exists_sign_classOf_modEq hq (A : ℤ)
 
 theorem vm_foldedMod_eq_one_imp_sign {q A : ℕ} (hq3 : 3 ≤ q)
-    (h1 : LaneFarkasVM.foldedMod q A = 1) :
+    (h1 : SpecVM.foldedMod q A = 1) :
     ∃ ε : ℤ, (ε = 1 ∨ ε = -1) ∧ (A : ℤ) ≡ ε [ZMOD (q : ℤ)] := by
   obtain ⟨ε, hε, hmod⟩ := vm_foldedMod_exists_sign (q := q) (A := A) (by omega)
   rw [h1] at hmod
@@ -644,10 +1110,10 @@ if `z = foldedMod q (x * yInv)`, `foldedMod q (y * yInv) = 1`, and `foldedMod q 
 then `foldedMod q (zInv * x) = y`. -/
 theorem foldedMod_inv_cancel {q x y yInv z zInv : ℕ}
     (hq3 : 3 ≤ q) (hy1 : 1 ≤ y) (hy2 : y ≤ (q - 1) / 2)
-    (hyInv : LaneFarkasVM.foldedMod q (y * yInv) = 1)
-    (hz : z = LaneFarkasVM.foldedMod q (x * yInv))
-    (hzInv : LaneFarkasVM.foldedMod q (z * zInv) = 1) :
-    LaneFarkasVM.foldedMod q (zInv * x) = y := by
+    (hyInv : SpecVM.foldedMod q (y * yInv) = 1)
+    (hz : z = SpecVM.foldedMod q (x * yInv))
+    (hzInv : SpecVM.foldedMod q (z * zInv) = 1) :
+    SpecVM.foldedMod q (zInv * x) = y := by
   obtain ⟨ε₁, hε₁, hm₁⟩ := vm_foldedMod_exists_sign (q := q) (A := x * yInv) (by omega)
   rw [← hz] at hm₁
   obtain ⟨ε₂, hε₂, hm₂⟩ := vm_foldedMod_eq_one_imp_sign hq3 hyInv
@@ -730,8 +1196,8 @@ private theorem powMod_go_spec (q : ℕ) (hq : 1 < q) :
 
 theorem foldedMod_powMod_inv {q x : ℕ} (hq : q.Prime) (hq3 : 3 ≤ q) (hqhi : q < 65536)
     (hx1 : 1 ≤ x) (hx2 : x ≤ (q - 1) / 2) :
-    let fInv := LaneFarkasVM.foldedMod q (powMod x (q - 2) q)
-    1 ≤ fInv ∧ fInv ≤ (q - 1) / 2 ∧ LaneFarkasVM.foldedMod q (x * fInv) = 1 := by
+    let fInv := SpecVM.foldedMod q (powMod x (q - 2) q)
+    1 ≤ fInv ∧ fInv ≤ (q - 1) / 2 ∧ SpecVM.foldedMod q (x * fInv) = 1 := by
   have hqodd : q % 2 = 1 := hq.eq_two_or_odd.resolve_left (by omega)
   have hpow : powMod x (q - 2) q = (x ^ (q - 2)) % q := by
     unfold powMod
@@ -786,7 +1252,7 @@ theorem expectedTables_spec {K q nt : ℕ} (hq : q.Prime) (hq3 : 3 ≤ q)
         packChunks 1 nt (fun t0 => if isBadClassAt K q x (t0 + 1) then 1 else 0)) ∧
     (∀ x, 1 ≤ x → x ≤ nt →
       1 ≤ getInv eInv x ∧ getInv eInv x ≤ nt ∧
-        LaneFarkasVM.foldedMod q (x * getInv eInv x) = 1) := by
+        SpecVM.foldedMod q (x * getInv eInv x) = 1) := by
   have hqhi : q < 65536 := by omega
   unfold expectedTables
   dsimp only
@@ -807,7 +1273,7 @@ theorem expectedTables_spec {K q nt : ℕ} (hq : q.Prime) (hq3 : 3 ≤ q)
         dsimp only [fX]
         unfold isBadClassAt
         rw [← vm_foldedMod_eq]
-        by_cases hb : (K + 1) * LaneFarkasVM.foldedMod q (curT * (x' + 1)) < q
+        by_cases hb : (K + 1) * SpecVM.foldedMod q (curT * (x' + 1)) < q
         · simp [hb]
         · simp [hb]
     rw [hgo nt 0, countdownOrGo_eq_packChunks 8 fX (fun _ => by dsimp [fX]; split_ifs <;> norm_num)
@@ -844,14 +1310,14 @@ theorem expectedTables_spec {K q nt : ℕ} (hq : q.Prime) (hq3 : 3 ≤ q)
         dsimp only [fTc]
         unfold isBadClassAt
         rw [← vm_foldedMod_eq]
-        by_cases hb : (K + 1) * LaneFarkasVM.foldedMod q ((t' + 1) * curX) < q
+        by_cases hb : (K + 1) * SpecVM.foldedMod q ((t' + 1) * curX) < q
         · simp [hb]
         · simp [hb]
     rw [hgo nt 0, countdownOrGo_eq_packChunks 1 fTc (fun _ => by dsimp [fTc]; split_ifs <;> norm_num)
       nt 0 (fun _ _ => Nat.zero_testBit _), add_zero]
   let fCov : ℕ → ℕ := fun x0 =>
     packChunks 1 nt (fun t0 => if isBadClassAt K q (x0 + 1) (t0 + 1) then 1 else 0)
-  let fInv : ℕ → ℕ := fun x0 => LaneFarkasVM.foldedMod q (powMod (x0 + 1) (q - 2) q)
+  let fInv : ℕ → ℕ := fun x0 => SpecVM.foldedMod q (powMod (x0 + 1) (q - 2) q)
   have hfCov_lt : ∀ x0, fCov x0 < 2 ^ nt := by
     intro x0
     let g0 : ℕ → ℕ := fun t0 => if isBadClassAt K q (x0 + 1) (t0 + 1) then 1 else 0
@@ -1104,7 +1570,7 @@ theorem testBit_dKillMaskAux_imp {K M2 N full2K T δ : ℕ}
       Nat.testBit (dKillMaskAux K M2 N full2K T ws ps acc) δ = true →
       Nat.testBit acc δ = true ∧
         ∀ m (hm : m < ws.length),
-          ¬ ((K + 1) * LaneFarkasVM.foldedMod M2
+          ¬ ((K + 1) * SpecVM.foldedMod M2
               (T * (ws[m] + N * (if Nat.testBit δ (j0 + m) then 1 else 0))) < M2) := by
   intro ws
   induction ws with
@@ -1120,8 +1586,8 @@ theorem testBit_dKillMaskAux_imp {K M2 N full2K T δ : ℕ}
     | cons p ps =>
       unfold dKillMaskAux at ht
       dsimp only at ht
-      set b0 := (K + 1) * LaneFarkasVM.foldedMod M2 (T * a) < M2
-      set b1 := (K + 1) * LaneFarkasVM.foldedMod M2 (T * (a + N)) < M2
+      set b0 := (K + 1) * SpecVM.foldedMod M2 (T * a) < M2
+      set b1 := (K + 1) * SpecVM.foldedMod M2 (T * (a + N)) < M2
       set cur := (if b0 then 0 else full2K ^^^ p) ||| (if b1 then 0 else p)
       by_cases hcur0 : (cur == 0) = true
       · rw [hcur0] at ht; simp at ht
@@ -1220,21 +1686,21 @@ private theorem testBit_odd1Neighbors_imp (δev : ℕ) :
       exact ⟨j, by omega, by omega, hjeq⟩
 
 private theorem vm_childOf_length (N δ : ℕ) :
-    ∀ (w : List ℕ) (base : ℕ), (LaneFarkasVM.childOf N δ w base).length = w.length
+    ∀ (w : List ℕ) (base : ℕ), (SpecVM.childOf N δ w base).length = w.length
   | [], _ => rfl
-  | _ :: ws, base => by simp [LaneFarkasVM.childOf, vm_childOf_length N δ ws (base + 1)]
+  | _ :: ws, base => by simp [SpecVM.childOf, vm_childOf_length N δ ws (base + 1)]
 
 private theorem vm_childOf_getElem (N δ : ℕ) :
     ∀ (w : List ℕ) (base m : ℕ) (hm : m < w.length),
-      (LaneFarkasVM.childOf N δ w base)[m]'(by rw [vm_childOf_length]; exact hm) =
+      (SpecVM.childOf N δ w base)[m]'(by rw [vm_childOf_length]; exact hm) =
         w[m] + N * (if Nat.testBit δ (base + m) then 1 else 0)
   | [], _, _, hm => by simp at hm
   | a :: ws, base, m, hm => by
     cases m with
     | zero =>
-      simp only [LaneFarkasVM.childOf, List.getElem_cons_zero, add_zero, shift_and_one_beq]
+      simp only [SpecVM.childOf, List.getElem_cons_zero, add_zero, shift_and_one_beq]
     | succ m' =>
-      simp only [LaneFarkasVM.childOf, List.getElem_cons_succ]
+      simp only [SpecVM.childOf, List.getElem_cons_succ]
       rw [vm_childOf_getElem N δ ws (base + 1) m' (by simpa using hm),
         show base + 1 + m' = base + (m' + 1) by omega]
 
@@ -1242,7 +1708,7 @@ private theorem pushRemChildren_spec (e1 N : ℕ) (w : List ℕ) :
     ∀ (fuel rem : ℕ) (acc out : List DFrame),
       pushRemChildren e1 N w fuel rem acc = some out →
       (∀ df ∈ acc, df ∈ out) ∧
-      (∀ δ₀, Nat.testBit rem δ₀ = true → ⟨e1, LaneFarkasVM.childOf N δ₀ w 0⟩ ∈ out) := by
+      (∀ δ₀, Nat.testBit rem δ₀ = true → ⟨e1, SpecVM.childOf N δ₀ w 0⟩ ∈ out) := by
   intro fuel
   induction fuel with
   | zero =>
@@ -1267,7 +1733,7 @@ private theorem pushRemChildren_spec (e1 N : ℕ) (w : List ℕ) :
       rw [hremf] at h; simp only [Bool.false_eq_true, ↓reduceIte, letNat_eq, letList_eq] at h
       set b := Nat.log2 rem
       obtain ⟨hsub, hbits⟩ := ih (rem ^^^ (1 <<< b))
-        (⟨e1, LaneFarkasVM.childOf N b w 0⟩ :: acc) out h
+        (⟨e1, SpecVM.childOf N b w 0⟩ :: acc) out h
       refine ⟨fun df hdf => hsub df (List.mem_cons_of_mem _ hdf), fun δ₀ hbit => ?_⟩
       by_cases hdb : δ₀ = b
       · subst hdb
@@ -1332,7 +1798,7 @@ theorem stepDyadicRecord_sound {K q full2K : ℕ} (hq : 0 < q) (hqodd : q % 2 = 
             (hchild_mod j hjl) hbad
           unfold Sieve567.isBad Sieve567.clsN at hisBad
           rw [decide_eq_true_eq] at hisBad
-          have hfold_eq : LaneFarkasVM.foldedMod (2 * N)
+          have hfold_eq : SpecVM.foldedMod (2 * N)
               (T * (w[j.val] + N * (if Nat.testBit δ₀ (0 + j.val) then 1 else 0))) =
               min ((T * (w[j.val] + N * (if Nat.testBit δ₀ j.val then 1 else 0))) % (2 * N))
                 (2 * N - (T * (w[j.val] + N * (if Nat.testBit δ₀ j.val then 1 else 0))) % (2 * N)) := by
@@ -1422,7 +1888,7 @@ theorem stepDyadicRecord_sound {K q full2K : ℕ} (hq : 0 < q) (hqodd : q % 2 = 
           rcases Prod.mk.inj hpair with ⟨rfl, rfl⟩
           rw [dStackRealized_zero_iff]
           obtain ⟨_, hmem_child⟩ := pushRemChildren_spec (e + 1) N w 128 rem dRest dOut hpush
-          refine ⟨⟨e + 1, LaneFarkasVM.childOf N δ₀ w 0⟩, hmem_child δ₀ hrem_bit, ?_⟩
+          refine ⟨⟨e + 1, SpecVM.childOf N δ₀ w 0⟩, hmem_child δ₀ hrem_bit, ?_⟩
           have hclen := vm_childOf_length N δ₀ w 0
           have h2N_eq : 2 ^ (e + 1) * q = 2 * N := by rw [hN_eq, pow_succ']; ring
           refine ⟨by dsimp; rw [hclen, hwlen], ?_, x, ?_, hWF, hoddx, hodd1x, Nat.zero_testBit _⟩
@@ -1660,9 +2126,9 @@ theorem accValid_zero (K q nt : ℕ) (v : Fin K → ℕ) (F : Frame) :
 private theorem inOrb_smul_unit {K q : ℕ} (hq : q.Prime) {v : Fin K → ℕ}
     {c : Fin K → ℤ} (hc : InOrb K q v c)
     {u z : ℕ} (hu1 : 1 ≤ u) (huq : u < q) (hz : z ∈ classSet q c)
-    (huz : LaneFarkasVM.foldedMod q (u * z) = 1) :
+    (huz : SpecVM.foldedMod q (u * z) = 1) :
     ∃ c', InOrb K q v c' ∧
-      ∀ w ∈ classSet q c, LaneFarkasVM.foldedMod q (u * w) ∈ classSet q c' := by
+      ∀ w ∈ classSet q c, SpecVM.foldedMod q (u * w) ∈ classSet q c' := by
   obtain ⟨a, ha1, haq, rfl, _⟩ := hc
   set a' := (u * a) % q
   have hnd_u : ¬ q ∣ u := fun hd => by have := Nat.le_of_dvd hu1 hd; omega
@@ -1672,7 +2138,7 @@ private theorem inOrb_smul_unit {K q : ℕ} (hq : q.Prime) {v : Fin K → ℕ}
   have ha'q : a' < q := Nat.mod_lt _ hq.pos
   let c' : Fin K → ℤ := fun i => (a' : ℤ) * (v i : ℤ)
   have himg : ∀ w ∈ classSet q (fun i => (a : ℤ) * (v i : ℤ)),
-      LaneFarkasVM.foldedMod q (u * w) ∈ classSet q c' := by
+      SpecVM.foldedMod q (u * w) ∈ classSet q c' := by
     intro w hw
     obtain ⟨i, _, rfl⟩ := Finset.mem_image.mp hw
     apply Finset.mem_image.mpr
@@ -1695,7 +2161,7 @@ private theorem symKillSpread_go_imp (q invT x : ℕ) :
     ∀ (fuel m acc k : ℕ),
       Nat.testBit (symKillSpread.go q x invT fuel m acc) k = true →
       Nat.testBit acc k = true ∨
-        ∃ b, Nat.testBit m b = true ∧ k = 8 * (LaneFarkasVM.foldedMod q (x * getInv invT (b + 1)) - 1) := by
+        ∃ b, Nat.testBit m b = true ∧ k = 8 * (SpecVM.foldedMod q (x * getInv invT (b + 1)) - 1) := by
   intro fuel
   induction fuel with
   | zero => intro _ acc _ ht; exact Or.inl ht
@@ -1708,7 +2174,7 @@ private theorem symKillSpread_go_imp (q invT x : ℕ) :
       rw [hm0f] at ht; simp only [Bool.false_eq_true, ↓reduceIte] at ht
       have hm_ne0 : m ≠ 0 := beq_eq_false_iff_ne.mp hm0f
       set b := Nat.log2 m
-      set z := LaneFarkasVM.foldedMod q (x * getInv invT (b + 1))
+      set z := SpecVM.foldedMod q (x * getInv invT (b + 1))
       rcases ih (m ^^^ (1 <<< b)) (acc ||| (1 <<< (8 * (z - 1)))) k ht with hacc | ⟨b', hb', hk⟩
       · rw [Nat.testBit_or, Bool.or_eq_true] at hacc
         rcases hacc with h0 | hzbit
@@ -1763,7 +2229,7 @@ private theorem symKillSpread_packBytes (q nt x invT rootExcl : ℕ)
           rw [Nat.testBit_xor, hm k hk, Nat.one_shiftLeft, Nat.testBit_two_pow,
             decide_eq_false (by omega)]; rfl
         · let sBit : ℕ → ℕ := fun j =>
-            if j = LaneFarkasVM.foldedMod q (x * getInv invT (b + 1)) - 1 then 1 else 0
+            if j = SpecVM.foldedMod q (x * getInv invT (b + 1)) - 1 then 1 else 0
           refine ⟨fun j => kf j ||| sBit j, fun j hj => ?_, ?_⟩
           · dsimp only [sBit]
             have hkj := hkf j hj
@@ -1777,7 +2243,7 @@ private theorem mapMaskByUnit_go_imp (q u : ℕ) :
     ∀ (fuel m acc k : ℕ),
       Nat.testBit (mapMaskByUnit.go q u fuel m acc) k = true →
       Nat.testBit acc k = true ∨
-        ∃ b, Nat.testBit m b = true ∧ k = LaneFarkasVM.foldedMod q (u * (b + 1)) - 1 := by
+        ∃ b, Nat.testBit m b = true ∧ k = SpecVM.foldedMod q (u * (b + 1)) - 1 := by
   intro fuel
   induction fuel with
   | zero => intro _ acc _ ht; exact Or.inl ht
@@ -1790,7 +2256,7 @@ private theorem mapMaskByUnit_go_imp (q u : ℕ) :
       rw [hm0f] at ht; simp only [Bool.false_eq_true, ↓reduceIte] at ht
       have hm_ne0 : m ≠ 0 := beq_eq_false_iff_ne.mp hm0f
       set b := Nat.log2 m
-      set z := LaneFarkasVM.foldedMod q (u * (b + 1))
+      set z := SpecVM.foldedMod q (u * (b + 1))
       rcases ih (m ^^^ (1 <<< b)) (acc ||| (1 <<< (z - 1))) k ht with hacc | ⟨b', hb', hk⟩
       · rw [Nat.testBit_or, Bool.or_eq_true] at hacc
         rcases hacc with h0 | hzbit
@@ -1994,7 +2460,7 @@ theorem runStream_sound
         packChunks 1 nt (fun t0 => if isBadClassAt K q x (t0 + 1) then 1 else 0))
     (hinv : ∀ x, 1 ≤ x → x ≤ nt →
       1 ≤ getInv invT x ∧ getInv invT x ≤ nt ∧
-        LaneFarkasVM.foldedMod q (x * getInv invT x) = 1)
+        SpecVM.foldedMod q (x * getInv invT x) = 1)
     (hfullTime : fullTime = (1 <<< nt) - 1)
     (hfullSpread : fullSpread = packChunks 8 nt (fun _ => 1))
     (hmaskEven : maskEven = packChunks 16 ((nt + 1) / 2) (fun _ => 255))
@@ -2162,7 +2628,7 @@ theorem runStream_sound
                       rcases hq.dvd_mul.mp hd with h1 | h2
                       · have := Nat.le_of_dvd hu1 h1; omega
                       · have := Nat.le_of_dvd (by omega : 1 ≤ b + 1) h2; omega
-                    have hz1 : 1 ≤ LaneFarkasVM.foldedMod q (u * (b + 1)) :=
+                    have hz1 : 1 ≤ SpecVM.foldedMod q (u * (b + 1)) :=
                       (vm_foldedMod_bounds hq3 hqodd hnd_ub).1
                     refine ⟨idx, ?_⟩
                     rw [classOf_mul_nat hq.pos u, hidx_cls]
@@ -2700,7 +3166,7 @@ theorem runStream_sound
                                         rw [hre_f] at hb_re
                                         exact Bool.false_ne_true hb_re
                                       obtain ⟨hi1, hi2, hi_eq⟩ := hinv (b + 1) (by omega) (by omega)
-                                      set z := LaneFarkasVM.foldedMod q (x * getInv invT (b + 1)) with hz_def
+                                      set z := SpecVM.foldedMod q (x * getInv invT (b + 1)) with hz_def
                                       have hnd_xz : ¬ q ∣ x * getInv invT (b + 1) := by
                                         intro hd
                                         rcases hq.dvd_mul.mp hd with h1 | h2
@@ -2711,7 +3177,7 @@ theorem runStream_sound
                                       have hyz : y = z := by omega
                                       have hz_c₀ : z ∈ classSet q c₀ := hyz ▸ hyS
                                       obtain ⟨hzInv1, hzInv2, hzInv_eq⟩ := hinv z hz1 hz2
-                                      have hcomm_z : LaneFarkasVM.foldedMod q (getInv invT z * z) = 1 := by
+                                      have hcomm_z : SpecVM.foldedMod q (getInv invT z * z) = 1 := by
                                         rwa [mul_comm]
                                       obtain ⟨c', hc'In, hc'Img⟩ :=
                                         inOrb_smul_unit hq hc₀In hzInv1 (by omega) hz_c₀ hcomm_z
@@ -3057,7 +3523,7 @@ theorem chainSegments_sound
         packChunks 1 nt (fun t0 => if isBadClassAt K q x (t0 + 1) then 1 else 0))
     (hinv : ∀ x, 1 ≤ x → x ≤ nt →
       1 ≤ getInv invT x ∧ getInv invT x ≤ nt ∧
-        LaneFarkasVM.foldedMod q (x * getInv invT x) = 1)
+        SpecVM.foldedMod q (x * getInv invT x) = 1)
     (hfullTime : fullTime = (1 <<< nt) - 1)
     (hfullSpread : fullSpread = packChunks 8 nt (fun _ => 1))
     (hmaskEven : maskEven = packChunks 16 ((nt + 1) / 2) (fun _ => 255))
@@ -3091,17 +3557,17 @@ end LaneFarkasBridge
 
 open LaneFarkasBridge in
 /-- **Master Segmented Soundness Theorem (`prime_dvd_of_segmentedPrimeGate`).**
-Whenever `LaneFarkasVM.SegmentedPrimeGate ...` holds for a prime `q > K + 1` (`K ≥ 3`) with
+Whenever `SpecVM.SegmentedPrimeGate ...` holds for a prime `q > K + 1` (`K ≥ 3`) with
 `HypH K` and tight-orbit refutation `htight`, every primitive counterexample `v : Fin K → ℕ`
 satisfies `q ∣ ∏ i, v i`. -/
-theorem prime_dvd_of_segmentedPrimeGate
+private theorem prime_dvd_of_segmentedPrimeGate_spec
     {allowTight : Bool}
     {K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K initUncov initAct : ℕ}
     {patO : List ℕ}
     (H : HypH K) (hK : 3 ≤ K) (hq : q.Prime) (hqK : K + 1 < q)
     (htight : allowTight = true → ∀ v : Fin K → ℕ, IsCounterexample v → IsPrimitive v →
       IsTightLift K q (fun i => (v i : ℤ)) → False)
-    (hsegGate : LaneFarkasVM.SegmentedPrimeGate allowTight K q nt spT covT invT rowMask maskEven fullTime
+    (hsegGate : SpecVM.SegmentedPrimeGate allowTight K q nt spT covT invT rowMask maskEven fullTime
       fullSpread full2K initUncov initAct patO) :
     ∀ v : Fin K → ℕ, IsCounterexample v → IsPrimitive v → q ∣ ∏ i, v i := by
   intro v hv hprim
@@ -3109,8 +3575,8 @@ theorem prime_dvd_of_segmentedPrimeGate
   have hq3 : 3 ≤ q := by omega
   have hqodd : q % 2 = 1 := hq.eq_two_or_odd.resolve_left (by omega)
   obtain ⟨hhdr, hchain⟩ := hsegGate
-  unfold LaneFarkasVM.verifyGateHeader at hhdr
-  rcases htab : LaneFarkasVM.expectedTables K q nt with ⟨eSp, eCov, eInv⟩
+  unfold SpecVM.verifyGateHeader at hhdr
+  rcases htab : SpecVM.expectedTables K q nt with ⟨eSp, eCov, eInv⟩
   rw [htab] at hhdr
   dsimp only at hhdr
   simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hhdr
@@ -3125,7 +3591,7 @@ theorem prime_dvd_of_segmentedPrimeGate
   rw [← hinv_eq] at hinv_s
   rw [mkSpread_eq_packBytes] at hfs_eq
   rw [mkEven_eq_packChunks] at hme_eq
-  let root : LaneFarkasVM.Frame := ⟨K - 1, initAct, initUncov, 1, 0, true⟩
+  let root : SpecVM.Frame := ⟨K - 1, initAct, initUncov, 1, 0, true⟩
   have hsel1 : selSet nt 1 = {1} := by
     ext y
     simp only [selSet, Finset.mem_filter, Finset.mem_Icc, Finset.mem_singleton]
@@ -3202,25 +3668,25 @@ theorem prime_dvd_of_segmentedPrimeGate
 
 open LaneFarkasBridge in
 /-- **Master Soundness Theorem (`prime_dvd_of_verifyPrimeGate`).** -/
-theorem prime_dvd_of_verifyPrimeGate
+private theorem prime_dvd_of_verifyPrimeGate_spec
     {K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K initUncov initAct nRecords : ℕ}
     {patO chunks : List ℕ}
     (H : HypH K) (hK : 3 ≤ K) (hq : q.Prime) (hqK : K + 1 < q)
     (htight : ∀ v : Fin K → ℕ, IsCounterexample v → IsPrimitive v →
       IsTightLift K q (fun i => (v i : ℤ)) → False)
-    (hgate : LaneFarkasVM.verifyPrimeGate K q nt spT covT invT rowMask maskEven fullTime
+    (hgate : SpecVM.verifyPrimeGate K q nt spT covT invT rowMask maskEven fullTime
       fullSpread full2K initUncov initAct patO nRecords chunks = true) :
     ∀ v : Fin K → ℕ, IsCounterexample v → IsPrimitive v → q ∣ ∏ i, v i := by
   intro v hv hprim
   by_contra hnd_prod
   have hq3 : 3 ≤ q := by omega
   have hqodd : q % 2 = 1 := hq.eq_two_or_odd.resolve_left (by omega)
-  unfold LaneFarkasVM.verifyPrimeGate at hgate
-  by_cases hhdr : LaneFarkasVM.verifyGateHeader K q nt spT covT invT rowMask maskEven fullTime
+  unfold SpecVM.verifyPrimeGate at hgate
+  by_cases hhdr : SpecVM.verifyGateHeader K q nt spT covT invT rowMask maskEven fullTime
       fullSpread full2K initUncov initAct patO = true
   · simp only [hhdr, ↓reduceIte, letList_eq] at hgate
-    unfold LaneFarkasVM.verifyGateHeader at hhdr
-    rcases htab : LaneFarkasVM.expectedTables K q nt with ⟨eSp, eCov, eInv⟩
+    unfold SpecVM.verifyGateHeader at hhdr
+    rcases htab : SpecVM.expectedTables K q nt with ⟨eSp, eCov, eInv⟩
     rw [htab] at hhdr
     dsimp only at hhdr
     simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hhdr
@@ -3235,7 +3701,7 @@ theorem prime_dvd_of_verifyPrimeGate
     rw [← hinv_eq] at hinv_s
     rw [mkSpread_eq_packBytes] at hfs_eq
     rw [mkEven_eq_packChunks] at hme_eq
-    let root : LaneFarkasVM.Frame := ⟨K - 1, initAct, initUncov, 1, 0, true⟩
+    let root : SpecVM.Frame := ⟨K - 1, initAct, initUncov, 1, 0, true⟩
     have hsel1 : selSet nt 1 = {1} := by
       ext y
       simp only [selSet, Finset.mem_filter, Finset.mem_Icc, Finset.mem_singleton]
@@ -3342,6 +3808,671 @@ theorem prime_dvd_of_verifyPrimeGate
           _ = K := by simp
       omega
   · simp [hhdr] at hgate
+
+
+/-! ## §6  Exact Functional Equivalence Between Primitive-`Nat` `LaneFarkasVM` and `SpecVM` -/
+
+section VMEquiv
+
+private theorem nat_add_eq (a b : Nat) : Nat.add a b = a + b := rfl
+private theorem nat_sub_eq (a b : Nat) : Nat.sub a b = a - b := rfl
+private theorem nat_mul_eq (a b : Nat) : Nat.mul a b = a * b := rfl
+private theorem nat_mod_eq (a b : Nat) : Nat.mod a b = a % b := rfl
+private theorem nat_succ_eq (a : Nat) : Nat.succ a = a + 1 := rfl
+private theorem nat_land_eq (a b : Nat) : Nat.land a b = (a &&& b) := rfl
+private theorem nat_lor_eq (a b : Nat) : Nat.lor a b = (a ||| b) := rfl
+private theorem nat_xor_eq (a b : Nat) : Nat.xor a b = (a ^^^ b) := rfl
+private theorem nat_shl_eq (a b : Nat) : Nat.shiftLeft a b = (a <<< b) := rfl
+private theorem nat_shr_eq (a b : Nat) : Nat.shiftRight a b = (a >>> b) := rfl
+private theorem nat_beq_eq (a b : Nat) : Nat.beq a b = (a == b) := rfl
+private theorem bool_beq_eq (a b : Bool) : Bool.beq a b = (a == b) := rfl
+
+private theorem vm_letNat_eq {α : Type} (x : Nat) (k : Nat → α) :
+    LaneFarkasVM.letNat x k = k x := by
+  cases x <;> rfl
+
+private theorem spec_letNat_eq {α : Type} (x : Nat) (k : Nat → α) :
+    SpecVM.letNat x k = k x := by
+  cases x <;> rfl
+
+private theorem vm_letList_eq {α : Type} : ∀ (xs : List Nat) (k : List Nat → α),
+    LaneFarkasVM.letList xs k = k xs
+  | [], _ => rfl
+  | x :: xs, k => by
+    simp only [LaneFarkasVM.letList, vm_letNat_eq]
+    exact vm_letList_eq xs (fun vxs => k (x :: vxs))
+
+private theorem nat_ble_decide (a b : Nat) :
+    Nat.ble a b = decide (a ≤ b) := by
+  by_cases h : a ≤ b
+  · rw [Nat.ble_eq.mpr h, decide_eq_true h]
+  · have hf : Nat.ble a b = false := Bool.eq_false_iff.mpr (fun hb => h (Nat.ble_eq.mp hb))
+    rw [hf, decide_eq_false h]
+
+private theorem vm_foldedMod_eq_spec (q a : Nat) :
+    LaneFarkasVM.foldedMod q a = SpecVM.foldedMod q a := by
+  unfold LaneFarkasVM.foldedMod SpecVM.foldedMod
+  dsimp only
+  simp only [nat_mod_eq, nat_sub_eq, nat_ble_decide]
+  by_cases h : a % q ≤ q - a % q <;> simp [h]
+
+private theorem vm_expectedTables_loopX_eq (q N curT : Nat) :
+    ∀ (x rowSp : Nat),
+      LaneFarkasVM.expectedTables.loopT.loopX q N curT x rowSp =
+        SpecVM.expectedTables.loopT.loopX q N curT x rowSp
+  | 0, _ => rfl
+  | x' + 1, rowSp => by
+    unfold LaneFarkasVM.expectedTables.loopT.loopX SpecVM.expectedTables.loopT.loopX
+    dsimp only
+    simp only [vm_foldedMod_eq_spec]
+    exact vm_expectedTables_loopX_eq q N curT x' _
+
+private theorem vm_expectedTables_loopT_eq (q nt N : Nat) :
+    ∀ (t spAcc : Nat),
+      LaneFarkasVM.expectedTables.loopT q nt N t spAcc =
+        SpecVM.expectedTables.loopT q nt N t spAcc
+  | 0, _ => rfl
+  | t' + 1, spAcc => by
+    unfold LaneFarkasVM.expectedTables.loopT SpecVM.expectedTables.loopT
+    dsimp only
+    rw [vm_expectedTables_loopX_eq]
+    exact vm_expectedTables_loopT_eq q nt N t' _
+
+private theorem vm_expectedTables_loopTc_eq (q N curX : Nat) :
+    ∀ (t cMask : Nat),
+      LaneFarkasVM.expectedTables.loopXI.loopTc q N curX t cMask =
+        SpecVM.expectedTables.loopXI.loopTc q N curX t cMask
+  | 0, _ => rfl
+  | t' + 1, cMask => by
+    unfold LaneFarkasVM.expectedTables.loopXI.loopTc SpecVM.expectedTables.loopXI.loopTc
+    dsimp only
+    simp only [vm_foldedMod_eq_spec]
+    exact vm_expectedTables_loopTc_eq q N curX t' _
+
+private theorem vm_expectedTables_loopXI_eq (q nt N : Nat) :
+    ∀ (x covAcc invAcc : Nat),
+      LaneFarkasVM.expectedTables.loopXI q nt N x covAcc invAcc =
+        SpecVM.expectedTables.loopXI q nt N x covAcc invAcc
+  | 0, _, _ => rfl
+  | x' + 1, covAcc, invAcc => by
+    unfold LaneFarkasVM.expectedTables.loopXI SpecVM.expectedTables.loopXI
+    dsimp only
+    have hpm : LaneFarkasVM.powMod (x' + 1) (q - 2) q = SpecVM.powMod (x' + 1) (q - 2) q := rfl
+    rw [vm_expectedTables_loopTc_eq, hpm, vm_foldedMod_eq_spec]
+    exact vm_expectedTables_loopXI_eq q nt N x' _ _
+
+private theorem vm_expectedTables_eq_spec (K q nt : Nat) :
+    LaneFarkasVM.expectedTables K q nt = SpecVM.expectedTables K q nt := by
+  unfold LaneFarkasVM.expectedTables SpecVM.expectedTables
+  dsimp only
+  rw [vm_expectedTables_loopXI_eq, vm_expectedTables_loopT_eq]
+
+private theorem vm_getSp_eq (spT nt rowMask t : Nat) :
+    LaneFarkasVM.getSp spT nt rowMask t = SpecVM.getSp spT nt rowMask t := rfl
+
+private theorem vm_getCov_eq (covT nt fullTime x : Nat) :
+    LaneFarkasVM.getCov covT nt fullTime x = SpecVM.getCov covT nt fullTime x := rfl
+
+private theorem vm_getInv_eq (invT x : Nat) :
+    LaneFarkasVM.getInv invT x = SpecVM.getInv invT x := rfl
+
+private theorem vm_lagrangianExcess_eq (gAcc active maskEven tau : Nat) :
+    LaneFarkasVM.lagrangianExcess gAcc active maskEven tau =
+      SpecVM.lagrangianExcess gAcc active maskEven tau := rfl
+
+private theorem vm_addPlane_eq (nt uncov spT rowMask p g wTot : Nat) :
+    LaneFarkasVM.addPlane nt uncov spT rowMask p g wTot =
+      SpecVM.addPlane nt uncov spT rowMask p g wTot := by
+  unfold LaneFarkasVM.addPlane SpecVM.addPlane
+  dsimp only
+  simp only [nat_add_eq, nat_sub_eq, nat_mul_eq, nat_land_eq, nat_shr_eq, nat_beq_eq,
+    nat_ble_decide, vm_getSp_eq, Bool.and_assoc]
+  cases (((p >>> 9) &&& 15) == 0) <;> simp only [↓reduceIte, Bool.false_eq_true]
+  cases (decide (1 ≤ (p &&& 511)) && (decide ((p &&& 511) ≤ nt) && (((uncov >>> ((p &&& 511) - 1)) &&& 1) == 1))) <;>
+    simp only [↓reduceIte, Bool.false_eq_true]
+  by_cases h : wTot + ((p >>> 9) &&& 15) ≤ 63 <;> simp [h]
+
+private theorem vm_add3Planes_eq (nt uncov spT rowMask p1 p2 p3 g wTot : Nat) :
+    LaneFarkasVM.add3Planes nt uncov spT rowMask p1 p2 p3 g wTot =
+      SpecVM.add3Planes nt uncov spT rowMask p1 p2 p3 g wTot := by
+  unfold LaneFarkasVM.add3Planes SpecVM.add3Planes
+  rw [vm_addPlane_eq]
+  rcases SpecVM.addPlane nt uncov spT rowMask p1 g wTot with ⟨b1, g1, w1⟩
+  cases b1
+  · rfl
+  · dsimp only
+    rw [vm_addPlane_eq]
+    rcases SpecVM.addPlane nt uncov spT rowMask p2 g1 w1 with ⟨b2, g2, w2⟩
+    cases b2
+    · rfl
+    · dsimp only
+      exact vm_addPlane_eq nt uncov spT rowMask p3 g2 w2
+
+private theorem vm_symKillSpreadGo_eq (q x invT fuel : Nat) :
+    ∀ (m acc : Nat),
+      LaneFarkasVM.symKillSpreadGo q x invT fuel m acc = SpecVM.symKillSpread.go q x invT fuel m acc := by
+  unfold LaneFarkasVM.symKillSpreadGo
+  induction fuel with
+  | zero => intro _ _; rfl
+  | succ f ih =>
+    intro m acc
+    unfold SpecVM.symKillSpread.go
+    dsimp only at ih ⊢
+    simp only [nat_beq_eq, nat_mul_eq, nat_succ_eq, nat_xor_eq, nat_lor_eq, nat_shl_eq,
+      nat_sub_eq, vm_getInv_eq, vm_foldedMod_eq_spec] at ih ⊢
+    cases (m == 0)
+    · simp only [Bool.false_eq_true, ↓reduceIte]; exact ih _ _
+    · rfl
+
+private theorem vm_symKillSpread_eq (q nt x invT rootExcl : Nat) :
+    LaneFarkasVM.symKillSpread q nt x invT rootExcl =
+      SpecVM.symKillSpread q nt x invT rootExcl :=
+  vm_symKillSpreadGo_eq q x invT nt rootExcl 0
+
+private theorem vm_mapMaskByUnitGo_eq (q u fuel : Nat) :
+    ∀ (m acc : Nat),
+      LaneFarkasVM.mapMaskByUnitGo q u fuel m acc = SpecVM.mapMaskByUnit.go q u fuel m acc := by
+  unfold LaneFarkasVM.mapMaskByUnitGo
+  induction fuel with
+  | zero => intro _ _; rfl
+  | succ f ih =>
+    intro m acc
+    unfold SpecVM.mapMaskByUnit.go
+    dsimp only at ih ⊢
+    simp only [nat_beq_eq, nat_mul_eq, nat_succ_eq, nat_xor_eq, nat_lor_eq, nat_shl_eq,
+      nat_sub_eq, vm_foldedMod_eq_spec] at ih ⊢
+    cases (m == 0)
+    · simp only [Bool.false_eq_true, ↓reduceIte]; exact ih _ _
+    · rfl
+
+private theorem vm_mapMaskByUnit_eq (q K u sel : Nat) :
+    LaneFarkasVM.mapMaskByUnit q K u sel = SpecVM.mapMaskByUnit q K u sel :=
+  vm_mapMaskByUnitGo_eq q u (K + 2) sel 0
+
+private theorem vm_bitsToClasses_eq (sel rem : Nat) :
+    ∀ (x : Nat), LaneFarkasVM.bitsToClasses sel rem x = SpecVM.bitsToClasses sel rem x := by
+  unfold LaneFarkasVM.bitsToClasses
+  induction rem with
+  | zero => intro _; rfl
+  | succ r ih =>
+    intro x
+    unfold SpecVM.bitsToClasses
+    dsimp only at ih ⊢
+    simp only [nat_succ_eq, nat_beq_eq, nat_land_eq, nat_shr_eq, nat_sub_eq] at ih ⊢
+    rw [ih (x + 1)]
+    cases (((sel >>> (x - 1)) &&& 1) == 1) <;> rfl
+
+private theorem vm_dKillMaskAux_eq (K M2 N full2K T : Nat) :
+    ∀ (ws ps : List Nat) (acc : Nat),
+      LaneFarkasVM.dKillMaskAux K M2 N full2K T ws ps acc =
+        SpecVM.dKillMaskAux K M2 N full2K T ws ps acc
+  | [], [], _ => rfl
+  | [], _ :: _, _ => rfl
+  | _ :: _, [], _ => rfl
+  | a :: ws, p :: ps, acc => by
+    unfold LaneFarkasVM.dKillMaskAux SpecVM.dKillMaskAux
+    dsimp only
+    simp only [vm_letNat_eq, spec_letNat_eq, nat_succ_eq, nat_mul_eq, nat_add_eq,
+      nat_xor_eq, nat_lor_eq, nat_land_eq, nat_beq_eq, vm_foldedMod_eq_spec, nat_ble_decide]
+    by_cases h0 : (K + 1) * SpecVM.foldedMod M2 (T * a) < M2
+    · have hle0 : ¬ (M2 ≤ (K + 1) * SpecVM.foldedMod M2 (T * a)) := Nat.not_le.mpr h0
+      simp only [h0, hle0, decide_false, ↓reduceIte]
+      by_cases h1 : (K + 1) * SpecVM.foldedMod M2 (T * (a + N)) < M2
+      · have hle1 : ¬ (M2 ≤ (K + 1) * SpecVM.foldedMod M2 (T * (a + N))) := Nat.not_le.mpr h1
+        simp only [h1, hle1, decide_false, ↓reduceIte]
+        rfl
+      · have hle1 : M2 ≤ (K + 1) * SpecVM.foldedMod M2 (T * (a + N)) := Nat.le_of_not_lt h1
+        simp only [h1, hle1, decide_true, ↓reduceIte]
+        cases ((0 ||| p) == 0)
+        · simp only [Bool.false_eq_true, ↓reduceIte]
+          exact vm_dKillMaskAux_eq K M2 N full2K T ws ps _
+        · rfl
+    · have hle0 : M2 ≤ (K + 1) * SpecVM.foldedMod M2 (T * a) := Nat.le_of_not_lt h0
+      simp only [h0, hle0, decide_true, ↓reduceIte]
+      by_cases h1 : (K + 1) * SpecVM.foldedMod M2 (T * (a + N)) < M2
+      · have hle1 : ¬ (M2 ≤ (K + 1) * SpecVM.foldedMod M2 (T * (a + N))) := Nat.not_le.mpr h1
+        simp only [h1, hle1, decide_false, ↓reduceIte]
+        cases (((full2K ^^^ p) ||| 0) == 0)
+        · simp only [Bool.false_eq_true, ↓reduceIte]
+          exact vm_dKillMaskAux_eq K M2 N full2K T ws ps _
+        · rfl
+      · have hle1 : M2 ≤ (K + 1) * SpecVM.foldedMod M2 (T * (a + N)) := Nat.le_of_not_lt h1
+        simp only [h1, hle1, decide_true, ↓reduceIte]
+        cases (((full2K ^^^ p) ||| p) == 0)
+        · simp only [Bool.false_eq_true, ↓reduceIte]
+          exact vm_dKillMaskAux_eq K M2 N full2K T ws ps _
+        · rfl
+
+private theorem vm_addDWit_eq (K M2 N full2K : Nat) (w patO : List Nat) (T cov : Nat) :
+    LaneFarkasVM.addDWit K M2 N full2K w patO T cov =
+      SpecVM.addDWit K M2 N full2K w patO T cov := by
+  unfold LaneFarkasVM.addDWit SpecVM.addDWit
+  simp only [nat_beq_eq, nat_lor_eq, vm_dKillMaskAux_eq]
+  cases (T == 0) <;> rfl
+
+private theorem vm_add4DWits_eq (K M2 N full2K : Nat) (w patO : List Nat) (t1 t2 t3 t4 cov : Nat) :
+    LaneFarkasVM.add4DWits K M2 N full2K w patO t1 t2 t3 t4 cov =
+      SpecVM.add4DWits K M2 N full2K w patO t1 t2 t3 t4 cov := by
+  unfold LaneFarkasVM.add4DWits SpecVM.add4DWits
+  simp only [vm_letNat_eq, spec_letNat_eq, vm_addDWit_eq]
+
+private theorem vm_parityBits_eq : ∀ (ws : List Nat) (j : Nat),
+    LaneFarkasVM.parityBits ws j = SpecVM.parityBits ws j
+  | [], _ => rfl
+  | a :: ws, j => by
+    unfold LaneFarkasVM.parityBits SpecVM.parityBits
+    dsimp only
+    simp only [nat_beq_eq, nat_mod_eq, nat_shl_eq, nat_lor_eq, nat_succ_eq]
+    rw [vm_parityBits_eq ws (j + 1)]
+    cases (a % 2 == 1) <;> rfl
+
+private theorem vm_odd1Neighbors_eq (δev r : Nat) : ∀ (j : Nat),
+    LaneFarkasVM.odd1Neighbors δev r j = SpecVM.odd1Neighbors δev r j := by
+  unfold LaneFarkasVM.odd1Neighbors
+  induction r with
+  | zero => intro _; rfl
+  | succ r' ih =>
+    intro j
+    unfold SpecVM.odd1Neighbors
+    dsimp only at ih ⊢
+    simp only [nat_lor_eq, nat_shl_eq, nat_xor_eq, nat_succ_eq] at ih ⊢
+    rw [ih (j + 1)]
+
+private theorem vm_freeEvenOdd1Mask_eq (K e : Nat) (w : List Nat) :
+    LaneFarkasVM.freeEvenOdd1Mask K e w = SpecVM.freeEvenOdd1Mask K e w := by
+  unfold LaneFarkasVM.freeEvenOdd1Mask SpecVM.freeEvenOdd1Mask
+  dsimp only
+  simp only [nat_beq_eq, nat_lor_eq, nat_shl_eq, vm_parityBits_eq, vm_odd1Neighbors_eq]
+  cases (e == 0) <;> rfl
+
+private theorem vm_childOf_eq (N δ : Nat) : ∀ (ws : List Nat) (j : Nat),
+    LaneFarkasVM.childOf N δ ws j = SpecVM.childOf N δ ws j
+  | [], _ => rfl
+  | a :: ws, j => by
+    unfold LaneFarkasVM.childOf SpecVM.childOf
+    dsimp only
+    simp only [nat_beq_eq, nat_land_eq, nat_shr_eq, nat_add_eq, nat_succ_eq]
+    rw [vm_childOf_eq N δ ws (j + 1)]
+    cases (((δ >>> j) &&& 1) == 1) <;> simp
+
+private theorem vm_stackEq_eq : ∀ (as bs : List LaneFarkasVM.Frame),
+    LaneFarkasVM.stackEq as bs = SpecVM.stackEq as bs
+  | [], [] => rfl
+  | [], _ :: _ => rfl
+  | _ :: _, [] => rfl
+  | a :: as, b :: bs => by
+    unfold LaneFarkasVM.stackEq SpecVM.stackEq LaneFarkasVM.frameEq SpecVM.frameEq
+    dsimp only
+    rw [vm_stackEq_eq as bs]
+    simp only [nat_beq_eq, bool_beq_eq, Bool.and_assoc]
+
+private theorem vm_checkDisjointSelAct_eq (sel active r : Nat) : ∀ (j : Nat),
+    LaneFarkasVM.checkDisjointSelAct sel active r j = SpecVM.checkDisjointSelAct sel active r j := by
+  unfold LaneFarkasVM.checkDisjointSelAct
+  induction r with
+  | zero => intro _; rfl
+  | succ r' ih =>
+    intro j
+    unfold SpecVM.checkDisjointSelAct
+    dsimp only at ih ⊢
+    simp only [nat_beq_eq, nat_land_eq, nat_shr_eq, nat_mul_eq, nat_succ_eq] at ih ⊢
+    rw [ih (j + 1)]
+
+private theorem vm_checkUncovSel_eq (nt covT fullTime uncov sel r : Nat) : ∀ (x : Nat),
+    LaneFarkasVM.checkUncovSel nt covT fullTime uncov sel r x =
+      SpecVM.checkUncovSel nt covT fullTime uncov sel r x := by
+  unfold LaneFarkasVM.checkUncovSel
+  induction r with
+  | zero => intro _; rfl
+  | succ r' ih =>
+    intro x
+    unfold SpecVM.checkUncovSel
+    dsimp only at ih ⊢
+    simp only [nat_beq_eq, nat_land_eq, nat_shr_eq, nat_sub_eq, nat_succ_eq, vm_getCov_eq] at ih ⊢
+    rw [ih (x + 1)]
+    cases (((sel >>> (x - 1)) &&& 1) == 1) <;> rfl
+
+private theorem vm_checkStackWF_eq (nt covT fullTime fullSpread : Nat) :
+    ∀ (st : List LaneFarkasVM.Frame),
+      LaneFarkasVM.checkStackWF nt covT fullTime fullSpread st =
+        SpecVM.checkStackWF nt covT fullTime fullSpread st
+  | [] => rfl
+  | F :: fs => by
+    unfold LaneFarkasVM.checkStackWF SpecVM.checkStackWF LaneFarkasVM.checkFrameWF SpecVM.checkFrameWF
+    rw [vm_checkStackWF_eq nt covT fullTime fullSpread fs,
+      vm_checkDisjointSelAct_eq, vm_checkUncovSel_eq]
+    simp only [nat_beq_eq, nat_land_eq, nat_shr_eq, Bool.and_assoc]
+
+private theorem vm_pushRemChildren_eq (e1 N : Nat) (w : List Nat) (fuel : Nat) :
+    ∀ (rem : Nat) (acc : List LaneFarkasVM.DFrame),
+      LaneFarkasVM.pushRemChildren e1 N w fuel rem acc =
+        SpecVM.pushRemChildren e1 N w fuel rem acc := by
+  unfold LaneFarkasVM.pushRemChildren
+  induction fuel with
+  | zero =>
+    intro rem acc
+    unfold SpecVM.pushRemChildren
+    change (match rem == 0 with | true => some acc | false => none) = _
+    cases (rem == 0) <;> simp
+  | succ f ih =>
+    intro rem acc
+    unfold SpecVM.pushRemChildren
+    dsimp only at ih ⊢
+    simp only [nat_beq_eq, nat_xor_eq, nat_shl_eq, vm_letNat_eq, vm_letList_eq,
+      spec_letNat_eq, LaneFarkasBridge.letList_eq, vm_childOf_eq] at ih ⊢
+    cases (rem == 0)
+    · simp only [Bool.false_eq_true, ↓reduceIte]; exact ih _ _
+    · rfl
+
+private theorem vm_pushCandDFrames_eq (baseW : List Nat) (sel active rem : Nat) :
+    ∀ (x : Nat) (acc : List LaneFarkasVM.DFrame),
+      LaneFarkasVM.pushCandDFrames baseW sel active rem x acc =
+        SpecVM.pushCandDFrames baseW sel active rem x acc := by
+  unfold LaneFarkasVM.pushCandDFrames
+  induction rem with
+  | zero => intro _ _; rfl
+  | succ r ih =>
+    intro x acc
+    unfold SpecVM.pushCandDFrames
+    dsimp only at ih ⊢
+    simp only [nat_sub_eq, nat_beq_eq, nat_land_eq, nat_shr_eq, nat_mul_eq, nat_succ_eq,
+      vm_letList_eq, LaneFarkasBridge.letList_eq] at ih ⊢
+    rw [ih (x + 1)]
+    cases ((((sel >>> (x - 1)) &&& 1) == 1) || (((active >>> (8 * (x - 1))) &&& 1) == 1)) <;> rfl
+
+private theorem vm_stepDyadicRecord_eq
+    (K q full2K : Nat) (patO : List Nat)
+    (e : Nat) (w : List Nat) (dRest : List LaneFarkasVM.DFrame)
+    (rec64 dCov : Nat) :
+    LaneFarkasVM.stepDyadicRecord K q full2K patO e w dRest rec64 dCov =
+      SpecVM.stepDyadicRecord K q full2K patO e w dRest rec64 dCov := by
+  unfold LaneFarkasVM.stepDyadicRecord SpecVM.stepDyadicRecord
+  dsimp only
+  simp only [nat_beq_eq, nat_land_eq, nat_shr_eq, nat_mul_eq, nat_shl_eq, nat_xor_eq,
+    nat_lor_eq, nat_succ_eq, vm_letNat_eq, spec_letNat_eq, vm_add4DWits_eq,
+    vm_freeEvenOdd1Mask_eq, vm_pushRemChildren_eq, nat_ble_decide]
+  cases (((rec64 >>> 3) &&& 1) == 1)
+  · simp only [Bool.false_eq_true, ↓reduceIte]
+    cases ((full2K &&& (full2K ^^^ (_ ||| _))) == 0)
+    · simp only [Bool.false_eq_true, ↓reduceIte]
+      by_cases he : e ≤ 12
+      · have he13 : e < 13 := by omega
+        simp only [he, he13, decide_true, ↓reduceIte]; rfl
+      · have he13 : ¬ e < 13 := by omega
+        simp only [he, he13, decide_false, ↓reduceIte]
+    · rfl
+  · rfl
+
+private theorem vm_runStream_eq
+    (allowTight : Bool)
+    (K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K : Nat)
+    (patO : List Nat) (outStack : List LaneFarkasVM.Frame) :
+    ∀ (fuel buf rem : Nat) (chunks : List Nat) (gAcc wAcc dCov : Nat)
+      (dStack : List LaneFarkasVM.DFrame) (stack : List LaneFarkasVM.Frame),
+      LaneFarkasVM.runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K
+        patO outStack fuel buf rem chunks gAcc wAcc dCov dStack stack =
+      SpecVM.runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K
+        patO outStack fuel buf rem chunks gAcc wAcc dCov dStack stack
+  | 0, _, _, _, _, _, _, _, _ => rfl
+  | fuel' + 1, buf, rem, chunks, gAcc, wAcc, dCov, dStack, stack => by
+    let cfg : LaneFarkasVM.GateCfg :=
+      ⟨allowTight, K, q, nt, spT, covT, invT, rowMask, maskEven, fullTime, fullSpread, full2K, patO⟩
+    have ih : LaneFarkasVM.runStreamCfg cfg outStack fuel' =
+        SpecVM.runStream allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K
+          patO outStack fuel' := by
+      funext b r cs g w dc ds st
+      exact vm_runStream_eq allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K
+        patO outStack fuel' b r cs g w dc ds st
+    change LaneFarkasVM.stepStream cfg outStack (LaneFarkasVM.runStreamCfg cfg outStack fuel')
+      buf rem chunks gAcc wAcc dCov dStack stack = _
+    rw [ih]
+    unfold LaneFarkasVM.stepStream
+    conv_rhs => unfold SpecVM.runStream
+    cases dStack with
+    | cons df dRest =>
+      rcases df with ⟨e, w⟩
+      dsimp only
+      simp only [nat_beq_eq, nat_land_eq, nat_shr_eq, nat_sub_eq, vm_letNat_eq, spec_letNat_eq,
+        vm_stepDyadicRecord_eq]
+      cases (rem == 0)
+      · simp only [Bool.false_eq_true, ↓reduceIte]
+        cases (((buf &&& 0xFFFFFFFFFFFFFFFF) &&& 7) == 6) <;> rfl
+      · simp only [↓reduceIte]; cases chunks <;> rfl
+    | nil =>
+      cases stack with
+      | nil =>
+        dsimp only
+        rw [vm_stackEq_eq]
+        simp only [nat_beq_eq, Bool.and_assoc]
+      | cons F restStack =>
+        rcases F with ⟨slots, active, uncov, sel, rootExcl, onSpine⟩
+        dsimp only
+        simp only [nat_beq_eq, nat_land_eq, nat_shr_eq, nat_sub_eq, vm_letNat_eq, spec_letNat_eq]
+        cases (rem == 0)
+        · simp only [Bool.false_eq_true, ↓reduceIte]
+          unfold LaneFarkasVM.stepNormalDisp
+          dsimp only
+          simp only [nat_land_eq]
+          set rec64 := buf &&& 0xFFFFFFFFFFFFFFFF
+          have hop_lt : (rec64 &&& 7) < 8 := by
+            rw [show (7 : Nat) = 2 ^ 3 - 1 by rfl, Nat.and_two_pow_sub_one_eq_mod]
+            exact Nat.mod_lt _ (by decide)
+          rcases (by omega : (rec64 &&& 7) = 0 ∨ (rec64 &&& 7) = 1 ∨ (rec64 &&& 7) = 2 ∨
+              (rec64 &&& 7) = 3 ∨ (rec64 &&& 7) = 4 ∨ (rec64 &&& 7) = 5 ∨ (rec64 &&& 7) = 6 ∨
+              (rec64 &&& 7) = 7) with hop | hop | hop | hop | hop | hop | hop | hop
+          · -- op = 0
+            rw [hop]; dsimp only
+            unfold LaneFarkasVM.stepOp0
+            dsimp only [cfg]
+            simp only [nat_land_eq, nat_shr_eq, nat_beq_eq, nat_sub_eq, nat_shl_eq,
+              nat_ble_decide, vm_bitsToClasses_eq, vm_mapMaskByUnit_eq, Bool.and_assoc]
+            cases allowTight <;> cases (gAcc == 0) <;> cases (wAcc == 0) <;>
+              cases (slots == 0) <;> cases (uncov == 0) <;>
+              cases decide (1 ≤ ((rec64 >>> 3) &&& 1023)) <;>
+              cases decide (((rec64 >>> 3) &&& 1023) ≤ nt) <;>
+              cases ((SpecVM.bitsToClasses sel nt 1).length == K) <;>
+              cases (SpecVM.mapMaskByUnit q K ((rec64 >>> 3) &&& 1023) sel == (1 <<< K) - 1) <;> rfl
+          · -- op = 1
+            rw [hop]; dsimp only
+            unfold LaneFarkasVM.stepOp1
+            dsimp only [cfg]
+            simp only [nat_shr_eq, nat_beq_eq, nat_land_eq, nat_sub_eq, nat_ble_decide,
+              vm_getSp_eq, Bool.and_assoc]
+            cases (gAcc == 0) <;> cases (wAcc == 0) <;>
+              cases decide (1 ≤ (rec64 >>> 3)) <;> cases decide ((rec64 >>> 3) ≤ nt) <;>
+              cases (((uncov >>> ((rec64 >>> 3) - 1)) &&& 1) == 1) <;>
+              cases (slots == 0) <;>
+              cases ((SpecVM.getSp spT nt rowMask (rec64 >>> 3) &&& active) == 0) <;> rfl
+          · -- op = 2
+            rw [hop]; dsimp only
+            unfold LaneFarkasVM.stepOp2
+            dsimp only [cfg]
+            simp only [nat_land_eq, nat_shr_eq, nat_add_eq, nat_mul_eq, vm_add3Planes_eq,
+              vm_lagrangianExcess_eq, nat_ble_decide, Bool.and_assoc]
+            rcases SpecVM.add3Planes nt uncov spT rowMask ((rec64 >>> 10) &&& 8191)
+              ((rec64 >>> 23) &&& 8191) ((rec64 >>> 36) &&& 8191) gAcc wAcc with ⟨b3, gTot, wTot⟩
+            cases b3
+            · rfl
+            · dsimp only
+              cases (decide (1 ≤ wTot) && (decide (wTot ≤ 63) && decide (((rec64 >>> 3) &&& 127) ≤ 64)))
+              · rfl
+              · simp only [↓reduceIte]
+                by_cases hlt : slots * ((rec64 >>> 3) &&& 127) +
+                    SpecVM.lagrangianExcess gTot active maskEven ((rec64 >>> 3) &&& 127) < wTot
+                · simp [hlt, Nat.not_le.mpr hlt]
+                · simp [hlt, Nat.le_of_not_lt hlt]
+          · -- op = 3
+            rw [hop]; dsimp only
+            unfold LaneFarkasVM.stepOp3
+            dsimp only [cfg]
+            simp only [nat_shr_eq, nat_beq_eq, nat_sub_eq, nat_shl_eq, nat_mul_eq, nat_land_eq,
+              nat_xor_eq, nat_lor_eq, nat_ble_decide, vm_letNat_eq,
+              vm_symKillSpread_eq, vm_getCov_eq, vm_getInv_eq, Bool.and_assoc]
+            cases ((gAcc == 0) && ((wAcc == 0) && (decide (1 ≤ slots) &&
+              (decide (2 ≤ (rec64 >>> 3)) && decide ((rec64 >>> 3) ≤ nt)))))
+            · rfl
+            · simp only [↓reduceIte]
+              cases ((active &&& (1 <<< (8 * ((rec64 >>> 3) - 1)))) == (1 <<< (8 * ((rec64 >>> 3) - 1))))
+              · rfl
+              · simp only [↓reduceIte]
+                cases (rootExcl == 0) <;> cases onSpine <;> rfl
+          · -- op = 4
+            rw [hop]; dsimp only
+            unfold LaneFarkasVM.stepOp4
+            dsimp only [cfg]
+            simp only [nat_land_eq, nat_shr_eq, vm_add3Planes_eq]
+            rcases SpecVM.add3Planes nt uncov spT rowMask ((rec64 >>> 3) &&& 8191)
+              ((rec64 >>> 16) &&& 8191) ((rec64 >>> 29) &&& 8191) gAcc wAcc with ⟨b3, g3, w3⟩
+            cases b3
+            · rfl
+            · dsimp only
+              rw [vm_addPlane_eq]
+              rcases SpecVM.addPlane nt uncov spT rowMask ((rec64 >>> 42) &&& 8191) g3 w3 with ⟨b4, g4, w4⟩
+              cases b4
+              · rfl
+              · simp [vm_letNat_eq]
+          · -- op = 5
+            rw [hop]; dsimp only
+            unfold LaneFarkasVM.stepOp5
+            dsimp only [cfg]
+            simp only [nat_land_eq, nat_shr_eq, nat_add_eq, nat_mul_eq, nat_sub_eq,
+              vm_add3Planes_eq, vm_lagrangianExcess_eq, vm_letNat_eq,
+              nat_ble_decide, Bool.and_assoc]
+            rcases SpecVM.add3Planes nt uncov spT rowMask ((rec64 >>> 17) &&& 8191)
+              ((rec64 >>> 30) &&& 8191) ((rec64 >>> 43) &&& 8191) gAcc wAcc with ⟨b3, gTot, wTot⟩
+            cases b3
+            · rfl
+            · dsimp only
+              cases (decide (1 ≤ slots) && (decide (1 ≤ wTot) && (decide (wTot ≤ 63) &&
+                (decide (((rec64 >>> 3) &&& 127) ≤ 64) && (decide (1 ≤ ((rec64 >>> 10) &&& 127)) &&
+                  decide (((rec64 >>> 10) &&& 127) ≤ 64))))))
+              · rfl
+              · simp only [↓reduceIte]
+                by_cases hle : (slots - 1) * ((rec64 >>> 3) &&& 127) +
+                    SpecVM.lagrangianExcess gTot active maskEven ((rec64 >>> 3) &&& 127) +
+                    ((rec64 >>> 10) &&& 127) ≤ wTot <;> simp [hle]
+          · -- op = 6
+            rw [hop]; dsimp only
+            unfold LaneFarkasVM.stepOp6
+            dsimp only [cfg]
+            simp only [nat_beq_eq, vm_letList_eq, LaneFarkasBridge.letList_eq,
+              vm_bitsToClasses_eq, vm_stepDyadicRecord_eq, Bool.and_assoc]
+            cases ((gAcc == 0) && ((wAcc == 0) && ((slots == 0) && (uncov == 0))))
+            · rfl
+            · simp only [↓reduceIte]
+              cases ((SpecVM.bitsToClasses sel nt 1).length == K) <;> rfl
+          · -- op = 7
+            rw [hop]; dsimp only
+            unfold LaneFarkasVM.stepOp7
+            dsimp only [cfg]
+            simp only [nat_beq_eq, nat_sub_eq, vm_letList_eq, LaneFarkasBridge.letList_eq,
+              vm_bitsToClasses_eq, vm_pushCandDFrames_eq, Bool.and_assoc]
+            cases ((gAcc == 0) && ((wAcc == 0) && ((slots == 1) && (uncov == 0))))
+            · rfl
+            · simp only [↓reduceIte]
+              cases ((SpecVM.bitsToClasses sel nt 1).length == K - 1) <;> rfl
+        · simp only [↓reduceIte]
+          cases chunks
+          · dsimp only
+            rw [vm_stackEq_eq]
+            simp only [Bool.and_assoc]
+          · rfl
+
+private theorem vm_verifyGateHeader_eq
+    (K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K initUncov initAct : Nat)
+    (patO : List Nat) :
+    LaneFarkasVM.verifyGateHeader K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K
+      initUncov initAct patO =
+    SpecVM.verifyGateHeader K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K
+      initUncov initAct patO := by
+  unfold LaneFarkasVM.verifyGateHeader SpecVM.verifyGateHeader
+  rw [vm_expectedTables_eq_spec]
+  rfl
+
+private theorem vm_verifyPrimeGate_eq
+    (K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K initUncov initAct : Nat)
+    (patO : List Nat) (nRecords : Nat) (chunks : List Nat) :
+    LaneFarkasVM.verifyPrimeGate K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K
+      initUncov initAct patO nRecords chunks =
+    SpecVM.verifyPrimeGate K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K
+      initUncov initAct patO nRecords chunks := by
+  unfold LaneFarkasVM.verifyPrimeGate SpecVM.verifyPrimeGate
+  rw [vm_verifyGateHeader_eq]
+  cases SpecVM.verifyGateHeader K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K
+    initUncov initAct patO
+  · rfl
+  · simp only [↓reduceIte, nat_sub_eq, nat_add_eq, vm_letList_eq, LaneFarkasBridge.letList_eq]
+    exact vm_runStream_eq true K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K
+      patO [] (nRecords + chunks.length + 16) 0 0 chunks 0 0 0 []
+      [⟨K - 1, initAct, initUncov, 1, 0, true⟩]
+
+private theorem vm_verifySegment_eq
+    (allowTight : Bool)
+    (K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K : Nat)
+    (patO : List Nat) (inStack outStack : List LaneFarkasVM.Frame)
+    (nRecords : Nat) (chunks : List Nat) :
+    LaneFarkasVM.verifySegment allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K
+      patO inStack outStack nRecords chunks =
+    SpecVM.verifySegment allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K
+      patO inStack outStack nRecords chunks := by
+  unfold LaneFarkasVM.verifySegment SpecVM.verifySegment
+  rw [vm_checkStackWF_eq]
+  cases SpecVM.checkStackWF nt covT fullTime fullSpread inStack
+  · rfl
+  · simp only [↓reduceIte, nat_add_eq, vm_letList_eq, LaneFarkasBridge.letList_eq]
+    exact vm_runStream_eq allowTight K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K
+      patO outStack (nRecords + chunks.length + 16) 0 0 chunks 0 0 0 [] inStack
+
+private theorem vm_chainSegments_to_spec
+    {allowTight : Bool}
+    {K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K : Nat}
+    {patO : List Nat} {st : List LaneFarkasVM.Frame}
+    (h : LaneFarkasVM.ChainSegments allowTight K q nt spT covT invT rowMask maskEven fullTime
+      fullSpread full2K patO st) :
+    SpecVM.ChainSegments allowTight K q nt spT covT invT rowMask maskEven fullTime
+      fullSpread full2K patO st := by
+  induction h with
+  | done => exact SpecVM.ChainSegments.done
+  | step hseg _ ih =>
+    rw [vm_verifySegment_eq] at hseg
+    exact SpecVM.ChainSegments.step hseg ih
+
+private theorem vm_segmentedPrimeGate_to_spec
+    {allowTight : Bool}
+    {K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K initUncov initAct : Nat}
+    {patO : List Nat}
+    (h : LaneFarkasVM.SegmentedPrimeGate allowTight K q nt spT covT invT rowMask maskEven fullTime
+      fullSpread full2K initUncov initAct patO) :
+    SpecVM.SegmentedPrimeGate allowTight K q nt spT covT invT rowMask maskEven fullTime
+      fullSpread full2K initUncov initAct patO :=
+  ⟨by rw [← vm_verifyGateHeader_eq]; exact h.1, vm_chainSegments_to_spec h.2⟩
+
+end VMEquiv
+
+/-- **Master Segmented Soundness Theorem (`prime_dvd_of_segmentedPrimeGate`).** -/
+theorem prime_dvd_of_segmentedPrimeGate
+    {allowTight : Bool}
+    {K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K initUncov initAct : ℕ}
+    {patO : List ℕ}
+    (H : HypH K) (hK : 3 ≤ K) (hq : q.Prime) (hqK : K + 1 < q)
+    (htight : allowTight = true → ∀ v : Fin K → ℕ, IsCounterexample v → IsPrimitive v →
+      IsTightLift K q (fun i => (v i : ℤ)) → False)
+    (hsegGate : LaneFarkasVM.SegmentedPrimeGate allowTight K q nt spT covT invT rowMask maskEven fullTime
+      fullSpread full2K initUncov initAct patO) :
+    ∀ v : Fin K → ℕ, IsCounterexample v → IsPrimitive v → q ∣ ∏ i, v i :=
+  prime_dvd_of_segmentedPrimeGate_spec H hK hq hqK htight (vm_segmentedPrimeGate_to_spec hsegGate)
+
+/-- **Master Soundness Theorem (`prime_dvd_of_verifyPrimeGate`).** -/
+theorem prime_dvd_of_verifyPrimeGate
+    {K q nt spT covT invT rowMask maskEven fullTime fullSpread full2K initUncov initAct nRecords : ℕ}
+    {patO chunks : List ℕ}
+    (H : HypH K) (hK : 3 ≤ K) (hq : q.Prime) (hqK : K + 1 < q)
+    (htight : ∀ v : Fin K → ℕ, IsCounterexample v → IsPrimitive v →
+      IsTightLift K q (fun i => (v i : ℤ)) → False)
+    (hgate : LaneFarkasVM.verifyPrimeGate K q nt spT covT invT rowMask maskEven fullTime
+      fullSpread full2K initUncov initAct patO nRecords chunks = true) :
+    ∀ v : Fin K → ℕ, IsCounterexample v → IsPrimitive v → q ∣ ∏ i, v i :=
+  prime_dvd_of_verifyPrimeGate_spec H hK hq hqK htight (by rwa [← vm_verifyPrimeGate_eq])
 
 /-- Specialized segmented prime-gate bridge for `K = 7` (`N = 8 = 2^3`, `allowTight = false`). -/
 theorem prime_dvd_P7_of_segGate
